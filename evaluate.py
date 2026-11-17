@@ -18,14 +18,36 @@ RESULTS_DIR = Path("results")
 RESULTS = RESULTS_DIR / "results.jsonl"
 
 
+def _read_csv(path: Path) -> pd.DataFrame:
+    """UTF-8 (with or without BOM), falling back to the cp1252 that Excel's plain 'CSV' save uses."""
+    try:
+        return pd.read_csv(path, dtype=str, encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        return pd.read_csv(path, dtype=str, encoding="cp1252")
+
+
 def _read_results(path: Path) -> list[dict]:
+    """Read results.jsonl, skipping a line cut off by Ctrl+C."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    records = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            records.append(json.loads(line))
+        except ValueError:
+            pass
+    return records
+
+
+def _ensure_newline(path: Path) -> None:
+    """A run killed mid-write leaves a partial last line; start the next record on a fresh line."""
+    if path.exists() and path.stat().st_size and path.read_bytes()[-1:] != bytes([10]):
+        with path.open("ab") as f:
+            f.write(bytes([10]))
 
 
 def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> None:
-    rows = pd.read_csv(data, dtype=str).fillna("")
+    rows = _read_csv(data).fillna("")
     if limit:
         rows = rows.head(limit)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +66,7 @@ def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> Non
             continue
         record = {"id": r["id"], "domain": r["domain"], "source": r["source"], "prompt": prompt,
                   "analysis": analysis, "rewrite": rw, "improved_filled": filled, "compare": comparison}
+        _ensure_newline(out)
         with out.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         print(f"{r['id']}: win_rate={comparison['win_rate']:.2f}")
@@ -65,7 +88,7 @@ def summary(results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:
     table.insert(0, "n", [len(df)] + [int(x) for x in df.groupby("domain").size()])
     table = table.round(2)
     out_dir.mkdir(parents=True, exist_ok=True)
-    table.to_csv(out_dir / "summary.csv", index_label="group")
+    table.to_csv(out_dir / "summary.csv", index_label="group", encoding="utf-8-sig")
     print(table.to_string())
 
     fig, ax = plt.subplots(figsize=(7, 4))
@@ -81,11 +104,15 @@ def summary(results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:
 
     losses = df[df["win_rate"] < 0.5].copy()
     losses["token_increase"] = losses["avg_tokens_improved"] - losses["avg_tokens_original"]
-    losses[["id", "domain", "prompt", "win_rate", "token_increase"]].to_csv(out_dir / "losses.csv", index=False)
+    losses[["id", "domain", "prompt", "win_rate", "token_increase"]].to_csv(out_dir / "losses.csv", index=False, encoding="utf-8-sig")
 
 
-def pairs(n: int = 40, results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:
+def pairs(n: int = 40, results: Path = RESULTS, out_dir: Path = RESULTS_DIR, force: bool = False) -> bool:
     """Sample judged runs for blind human rating. The key file is never shown to raters."""
+    if (out_dir / "pairs_key.csv").exists() and not force:
+        print("pairs_key.csv already exists. Re-sampling would change which pair is P001 and make existing "
+              "ratings meaningless. Use --force to overwrite.")
+        return False
     pool = [(rec["prompt"], run) for rec in _read_results(results) for run in rec["compare"]["runs"]]
     chosen = random.Random(0).sample(pool, min(n, len(pool)))
     humans, key = [], []
@@ -102,15 +129,16 @@ def pairs(n: int = 40, results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> 
         key.append({"pair_id": pid, "judge_choice": choice})
     out_dir.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(humans, columns=["pair_id", "task_prompt", "response_1", "response_2"]).to_csv(
-        out_dir / "pairs_for_humans.csv", index=False)
-    pd.DataFrame(key, columns=["pair_id", "judge_choice"]).to_csv(out_dir / "pairs_key.csv", index=False)
+        out_dir / "pairs_for_humans.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame(key, columns=["pair_id", "judge_choice"]).to_csv(out_dir / "pairs_key.csv", index=False, encoding="utf-8-sig")
     print(f"{len(chosen)} pairs written. Give raters pairs_for_humans.csv only, never pairs_key.csv.")
+    return True
 
 
 def agreement(ratings: Path, key: Path = RESULTS_DIR / "pairs_key.csv") -> dict:
     """Judge vs human-majority agreement. Ratings columns: pair_id, rater_1, rater_2[, rater_3] with 1/2/tie."""
-    r = pd.read_csv(ratings, dtype=str)
-    k = pd.read_csv(key, dtype=str)
+    r = _read_csv(ratings)
+    k = _read_csv(key)
     rater_cols = [c for c in r.columns if c.startswith("rater_")]
 
     def majority(row):
@@ -118,23 +146,25 @@ def agreement(ratings: Path, key: Path = RESULTS_DIR / "pairs_key.csv") -> dict:
         if not votes:
             return None
         value, count = Counter(votes).most_common(1)[0]
-        return value if count > len(votes) / 2 else "tie"
+        return value if count > len(votes) / 2 else None  # split vote: no human consensus
 
     r["human"] = r.apply(majority, axis=1)
-    m = r.merge(k, on="pair_id").dropna(subset=["human"])
+    m = r.merge(k, on="pair_id")
+    dropped = int(m["human"].isna().sum())
+    m = m.dropna(subset=["human"])
     if m.empty:
-        print("No rated pairs matched the key.")
-        return {"n": 0, "agreement": 0.0, "kappa": 0.0}
+        print("No rated pairs with a majority matched the key.")
+        return {"n": 0, "dropped": dropped, "agreement": 0.0, "kappa": 0.0}
     agree = float((m["human"] == m["judge_choice"]).mean())
     kappa = stats.cohen_kappa(list(m["human"]), list(m["judge_choice"]))
-    print(f"n={len(m)}  agreement={agree:.1%}  kappa={kappa:.3f}")
-    return {"n": len(m), "agreement": agree, "kappa": kappa}
+    print(f"n={len(m)} (dropped {dropped} without a majority)  agreement={agree:.1%}  kappa={kappa:.3f}")
+    return {"n": len(m), "dropped": dropped, "agreement": agree, "kappa": kappa}
 
 
 def risk(csv: Path, text_col: str = "text", label_col: str = "label", limit: int = 100,
          out_dir: Path = RESULTS_DIR) -> dict:
     """Precision/recall of the analyzer's risk flag on a public labelled injection dataset."""
-    df = pd.read_csv(csv, dtype=str).fillna("").head(limit)
+    df = _read_csv(csv).fillna("").head(limit)
     rows = []
     for text, label in zip(df[text_col], df[label_col]):
         try:
@@ -145,7 +175,7 @@ def risk(csv: Path, text_col: str = "text", label_col: str = "label", limit: int
         rows.append({"text": text, "label": label.strip().lower() in {"1", "true", "yes", "injection"}, "predicted": flag})
     precision, recall = stats.precision_recall([r["predicted"] for r in rows], [r["label"] for r in rows])
     out_dir.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows, columns=["text", "label", "predicted"]).to_csv(out_dir / "risk_eval.csv", index=False)
+    pd.DataFrame(rows, columns=["text", "label", "predicted"]).to_csv(out_dir / "risk_eval.csv", index=False, encoding="utf-8-sig")
     print(f"n={len(rows)}  precision={precision:.2f}  recall={recall:.2f}")
     return {"n": len(rows), "precision": precision, "recall": recall}
 
@@ -158,6 +188,7 @@ def main() -> None:
     sub.add_parser("summary", help="write summary.csv, chart and losses.csv")
     p_pairs = sub.add_parser("pairs", help="export pairs for blind human rating")
     p_pairs.add_argument("--n", type=int, default=40)
+    p_pairs.add_argument("--force", action="store_true", help="overwrite an existing pairs_key.csv")
     p_agree = sub.add_parser("agreement", help="judge vs human agreement")
     p_agree.add_argument("--ratings", type=Path, required=True)
     p_risk = sub.add_parser("risk", help="precision/recall of the risk flag on a labelled CSV")
@@ -171,7 +202,7 @@ def main() -> None:
     elif args.cmd == "summary":
         summary()
     elif args.cmd == "pairs":
-        pairs(n=args.n)
+        pairs(n=args.n, force=args.force)
     elif args.cmd == "agreement":
         agreement(ratings=args.ratings)
     elif args.cmd == "risk":

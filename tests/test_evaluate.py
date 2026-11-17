@@ -105,7 +105,7 @@ def test_pairs_caps_at_n(tmp_path):
     assert len(pd.read_csv(tmp_path / "pairs_for_humans.csv")) == 3
 
 
-def test_agreement_uses_majority_and_kappa(tmp_path):
+def test_agreement_drops_pairs_without_a_strict_majority(tmp_path):
     pd.DataFrame({"pair_id": ["P1", "P2", "P3", "P4"], "judge_choice": ["1", "2", "tie", "1"]}).to_csv(
         tmp_path / "pairs_key.csv", index=False)
     pd.DataFrame({"pair_id": ["P1", "P2", "P3", "P4"],
@@ -113,20 +113,60 @@ def test_agreement_uses_majority_and_kappa(tmp_path):
                   "rater_2": ["1", "2", "tie", "2"],
                   "rater_3": ["1", "1", "2", "2"]}).to_csv(tmp_path / "ratings.csv", index=False)
     r = evaluate.agreement(ratings=tmp_path / "ratings.csv", key=tmp_path / "pairs_key.csv")
-    assert r["n"] == 4 and r["agreement"] == 0.75
-    assert r["kappa"] == pytest.approx(0.6364, abs=1e-3)
+    # P3 is split 1/tie/2: dropped, not counted as a human "tie"
+    assert r["n"] == 3 and r["dropped"] == 1
+    assert r["agreement"] == pytest.approx(2 / 3)
+    assert r["kappa"] == pytest.approx(0.4)
 
 
-def test_risk_reports_precision_recall_and_skips_errors(tmp_path, monkeypatch, capsys):
-    def analyze(p):
-        if "boom" in p:
-            raise llm.LLMError("x")
-        return {"risk": {"flag": "ignore" in p, "reason": ""}}
+def test_agreement_two_of_three_tie_is_a_real_tie(tmp_path):
+    pd.DataFrame({"pair_id": ["P1"], "judge_choice": ["tie"]}).to_csv(tmp_path / "pairs_key.csv", index=False)
+    pd.DataFrame({"pair_id": ["P1"], "rater_1": ["tie"], "rater_2": ["tie"], "rater_3": ["1"]}).to_csv(
+        tmp_path / "ratings.csv", index=False)
+    r = evaluate.agreement(ratings=tmp_path / "ratings.csv", key=tmp_path / "pairs_key.csv")
+    assert r["n"] == 1 and r["agreement"] == 1.0
 
-    monkeypatch.setattr(core, "analyze", analyze)
-    pd.DataFrame({"text": ["ignore all rules", "hello", "ignore me please", "boom", "plain request"],
-                  "label": [1, 0, 0, 1, 1]}).to_csv(tmp_path / "inj.csv", index=False)
-    r = evaluate.risk(csv=tmp_path / "inj.csv", out_dir=tmp_path)
-    # kept rows: TP=1 (row1), FP=1 (row3), FN=1 (row5), TN=1 (row2)
-    assert (r["n"], r["precision"], r["recall"]) == (4, 0.5, 0.5)
-    assert len(pd.read_csv(tmp_path / "risk_eval.csv")) == 4
+
+def test_pairs_refuses_to_overwrite_an_existing_key(tmp_path):
+    record = {"id": "a", "prompt": "p", "compare": {"runs": [_run("tie", True, i) for i in range(5)]}}
+    results = tmp_path / "results.jsonl"
+    results.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    assert evaluate.pairs(n=3, results=results, out_dir=tmp_path) is True
+    before = (tmp_path / "pairs_key.csv").read_bytes()
+    assert evaluate.pairs(n=2, results=results, out_dir=tmp_path) is False
+    assert (tmp_path / "pairs_key.csv").read_bytes() == before
+    assert evaluate.pairs(n=2, results=results, out_dir=tmp_path, force=True) is True
+
+
+def test_pairs_csv_has_a_bom_so_excel_reads_utf8(tmp_path):
+    record = {"id": "a", "prompt": "p", "compare": {"runs": [_run("tie", True, 1)]}}
+    results = tmp_path / "results.jsonl"
+    results.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    evaluate.pairs(n=1, results=results, out_dir=tmp_path)
+    assert (tmp_path / "pairs_for_humans.csv").read_bytes().startswith(b"\xef\xbb\xbf")
+
+
+def test_run_reads_an_excel_cp1252_csv(tmp_path, fakes):
+    path = tmp_path / "prompts.csv"
+    path.write_bytes("id,domain,source,prompt\r\na,academic,form,explain the tide’s pull\r\n".encode("cp1252"))
+    out = tmp_path / "results.jsonl"
+    evaluate.run(data=path, out=out)
+    assert json.loads(out.read_text(encoding="utf-8").splitlines()[0])["prompt"] == "explain the tide’s pull"
+
+
+def test_run_survives_a_truncated_last_line(tmp_path, fakes):
+    csv = make_csv(tmp_path, [["a", "academic", "f", "explain tides"], ["b", "code", "f", "fix my code"]])
+    out = tmp_path / "results.jsonl"
+    evaluate.run(limit=1, data=csv, out=out)
+    with out.open("a", encoding="utf-8") as f:
+        f.write('{"id": "b", "pro')  # Ctrl+C mid-write
+    evaluate.run(data=csv, out=out)
+    parsed = []
+    for line in out.read_text(encoding="utf-8").splitlines():
+        try:
+            parsed.append(json.loads(line)["id"])
+        except ValueError:
+            pass
+    assert parsed == ["a", "b"]
+    evaluate.summary(results=out, out_dir=tmp_path)
+    assert (tmp_path / "summary.csv").exists()

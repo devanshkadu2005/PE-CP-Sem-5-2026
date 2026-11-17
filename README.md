@@ -17,3 +17,5 @@ pytest                      # tests never call the real API
 **Demo mode:** tick "Demo mode (offline)" in the sidebar to replay cached results with no internet or key.
 Pick one of the example prompts that was already run with `evaluate.py run` or in the app.
 Model names live in `promptlens/config.py`; keep analyzer and judge in different model families.
+
+`cache/` and `results/` are git-ignored. To demo on another laptop, copy both folders next to `app.py`, and always start the app from the project folder.

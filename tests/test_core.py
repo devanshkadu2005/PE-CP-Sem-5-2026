@@ -129,3 +129,63 @@ def test_analyze_rejects_items_that_are_not_an_object(monkeypatch):
     monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
     with pytest.raises(ValueError):
         core.analyze("hello")
+
+
+class FirstRng:
+    def random(self):
+        return 0.0  # improved goes first
+
+
+class SecondRng:
+    def random(self):
+        return 0.9  # original goes first
+
+
+def test_rewrite_rejects_placeholder_name_the_filler_cannot_match(monkeypatch):
+    bad = {"improved": "Explain tides to [Audience].", "changes": [],
+           "placeholders": {"Audience": "a general audience"}}
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
+    with pytest.raises(ValueError):
+        core.rewrite("write", _analysis())
+
+
+@pytest.mark.parametrize("default", [None, "", "   ", 5])
+def test_rewrite_rejects_missing_or_non_text_default(monkeypatch, default):
+    bad = {"improved": "Write for [AUDIENCE].", "changes": [], "placeholders": {"AUDIENCE": default}}
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
+    with pytest.raises(ValueError):
+        core.rewrite("write", _analysis())
+
+
+def test_validate_prompt_normalizes_windows_line_endings():
+    assert core.validate_prompt("a\r\nb\r\n") == "a\nb"
+
+
+@pytest.mark.parametrize("raw,expected", [(1, "improved"), ("Tie", "tie"), (" 2 ", "original")])
+def test_compare_normalizes_judge_winner(monkeypatch, raw, expected):
+    monkeypatch.setattr(core.llm, "chat", _fake_chat)
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json({"winner": raw, "reason": "r"}))
+    assert core.compare("a", "b", runs=1, rng=FirstRng())["runs"][0]["winner"] == expected
+
+
+def test_compare_judge_sees_original_prompt_and_responses_in_shown_order(monkeypatch):
+    seen = []
+    monkeypatch.setattr(core.llm, "chat",
+                        lambda role, s, u, run=0, json_mode=False: {"text": "ANS(" + u + ")", "tokens": 1})
+
+    def judge(role, s, u, validate=None):
+        seen.append((role, s, u))
+        return {"winner": "1", "reason": "r"}
+
+    monkeypatch.setattr(core.llm, "chat_json", judge)
+    core.compare("ORIG", "IMPR", runs=1, rng=FirstRng())
+    core.compare("ORIG", "IMPR", runs=1, rng=SecondRng())
+    assert seen[0] == ("judge", core.JUDGE_SYSTEM, "ORIGINAL PROMPT:\nORIG\n\nRESPONSE 1:\nANS(IMPR)\n\nRESPONSE 2:\nANS(ORIG)")
+    assert seen[1][2] == "ORIGINAL PROMPT:\nORIG\n\nRESPONSE 1:\nANS(ORIG)\n\nRESPONSE 2:\nANS(IMPR)"
+
+
+def test_compare_default_order_is_the_same_in_every_process(monkeypatch):
+    monkeypatch.setattr(core.llm, "chat", _fake_chat)
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json({"winner": "1", "reason": "r"}))
+    r = core.compare("fix my code", "better prompt", runs=3)
+    assert [x["improved_first"] for x in r["runs"]] == [False, False, True]  # fixed by sha256 seed, not hash()

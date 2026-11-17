@@ -8,7 +8,9 @@ from promptlens import config, llm, stats
 
 
 def validate_prompt(prompt: str) -> str:
-    prompt = (prompt or "").strip()
+    # Normalize line endings: a browser textarea sends \n, a Windows CSV cell holds \r\n, and the
+    # cache key must be identical for both or offline demo replay misses.
+    prompt = (prompt or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not prompt:
         raise ValueError("Please enter a prompt.")
     if len(prompt) > config.MAX_PROMPT_CHARS:
@@ -75,6 +77,12 @@ def _validate_rewrite(d: dict) -> None:
     placeholders = d.get("placeholders")
     if not isinstance(placeholders, dict):
         raise ValueError("bad placeholders")
+    for name, default in placeholders.items():
+        # a name fill_placeholders cannot match would reach the target model as literal "[Name]"
+        if not _PLACEHOLDER.fullmatch(f"[{name}]"):
+            raise ValueError(f"placeholder name {name!r} must be UPPER_SNAKE_CASE")
+        if not isinstance(default, str) or not default.strip():
+            raise ValueError(f"placeholder [{name}] needs a non-empty text default")
     for name in _PLACEHOLDER.findall(d["improved"]):
         if name not in placeholders:
             raise ValueError(f"placeholder [{name}] has no default")
@@ -100,7 +108,8 @@ def fill_placeholders(text: str, values: dict[str, str], defaults: dict[str, str
 
 
 def _validate_verdict(d: dict) -> None:
-    if d.get("winner") not in {"1", "2", "tie"}:
+    d["winner"] = str(d.get("winner", "")).strip().lower()  # tolerate 1, " 2", "Tie"
+    if d["winner"] not in {"1", "2", "tie"}:
         raise ValueError("winner must be '1', '2' or 'tie'")
     d["reason"] = str(d.get("reason", ""))
 

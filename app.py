@@ -18,8 +18,13 @@ st.caption("Analyze a prompt, improve it without inventing requirements, and mea
 def demo_examples() -> list[str]:
     if not RESULTS.exists():
         return []
-    lines = RESULTS.read_text(encoding="utf-8").splitlines()
-    return [json.loads(x)["prompt"] for x in lines if x.strip()]
+    prompts = []
+    for line in RESULTS.read_text(encoding="utf-8").splitlines():
+        try:
+            prompts.append(json.loads(line)["prompt"])
+        except (ValueError, KeyError):  # a line cut off by Ctrl+C
+            pass
+    return prompts
 
 
 def load_example() -> None:

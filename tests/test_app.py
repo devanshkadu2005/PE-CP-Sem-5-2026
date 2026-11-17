@@ -102,3 +102,13 @@ def test_demo_cache_miss_shows_friendly_message(make_app, monkeypatch):
     at.text_area(key="prompt").set_value("anything").run()
     at.button(key="analyze").click().run()
     assert "demo cache" in at.warning[0].value.lower() and not at.exception
+
+
+def test_demo_sidebar_ignores_a_truncated_results_line(make_app, monkeypatch, tmp_path):
+    (tmp_path / "results").mkdir()
+    (tmp_path / "results" / "results.jsonl").write_text(
+        '{"prompt": "explain tides"}\n{"prompt": "half', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    at, _ = make_app()
+    at.toggle(key="demo").set_value(True).run()
+    assert not at.exception and at.selectbox(key="example").options == ["explain tides"]

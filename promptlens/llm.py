@@ -57,7 +57,10 @@ def _path(role, system, user, run, json_mode):
 def chat(role: str, system: str, user: str, *, run: int = 0, json_mode: bool = False) -> dict:
     path = _path(role, system, user, run, json_mode)
     if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:  # truncated write: treat as a miss so it can never wedge the app
+            path.unlink(missing_ok=True)
     if DEMO:
         raise DemoMiss("Not in the demo cache. Pick one of the example prompts.")
     messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}]
@@ -71,7 +74,9 @@ def chat(role: str, system: str, user: str, *, run: int = 0, json_mode: bool = F
             time.sleep(min(2 ** attempt * 5, 60))  # 5+10+20+40s: spans a free-tier per-minute window
     out = {"text": text, "tokens": tokens}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(out), encoding="utf-8")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(out), encoding="utf-8")
+    os.replace(tmp, path)  # atomic: a crash never leaves half a cache file
     return out
 
 
@@ -91,4 +96,4 @@ def chat_json(role: str, system: str, user: str, validate: Callable[[dict], None
             bad_runs.append(run)
     for run in bad_runs:  # only when both attempts failed: a rerun must call the API again
         _path(role, system, user, run, True).unlink(missing_ok=True)
-    raise LLMError(f"The model returned invalid JSON twice: {last}")
+    raise LLMError(f"The model returned unusable JSON twice (invalid, or failed the checks): {last}")

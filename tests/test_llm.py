@@ -104,3 +104,21 @@ def test_rate_limit_backoff_spans_a_free_tier_minute(monkeypatch):
     with pytest.raises(llm.LLMError):
         llm.chat("target", "s", "u")
     assert sum(sleeps) >= 60
+
+
+def test_corrupt_cache_file_is_refetched(monkeypatch):
+    call, calls = fake(["fresh"])
+    monkeypatch.setattr(llm, "_call_api", call)
+    path = llm._path("target", "s", "u", 0, False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{trunca", encoding="utf-8")
+    assert llm.chat("target", "s", "u")["text"] == "fresh"
+
+
+def test_corrupt_cache_file_in_demo_mode_is_a_miss(monkeypatch):
+    path = llm._path("target", "s", "u", 0, False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{trunca", encoding="utf-8")
+    monkeypatch.setattr(llm, "DEMO", True)
+    with pytest.raises(llm.DemoMiss):
+        llm.chat("target", "s", "u")
