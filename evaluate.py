@@ -75,6 +75,7 @@ def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> Non
     for r in rows:
         if r["id"] in done:
             continue
+        print(f"{r['id']}: working...", flush=True)
         try:
             prompt = core.validate_prompt(r["prompt"])
             analysis = core.analyze(prompt)
@@ -89,7 +90,7 @@ def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> Non
         _ensure_newline(out)
         with out.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        print(f"{r['id']}: win_rate={comparison['win_rate']:.2f}")
+        print(f"{r['id']}: win_rate={comparison['win_rate']:.2f}", flush=True)
 
 
 def summary(results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:

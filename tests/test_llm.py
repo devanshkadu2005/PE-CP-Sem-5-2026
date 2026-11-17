@@ -122,3 +122,59 @@ def test_corrupt_cache_file_in_demo_mode_is_a_miss(monkeypatch):
     monkeypatch.setattr(llm, "DEMO", True)
     with pytest.raises(llm.DemoMiss):
         llm.chat("target", "s", "u")
+
+
+class _FakeClient:
+    def __init__(self, error=None, **kwargs):
+        self.kwargs = kwargs
+        self.error = error
+        outer = self
+
+        class _Completions:
+            def create(self, **kw):
+                raise outer.error
+
+        class _Chat:
+            completions = _Completions()
+
+        self.chat = _Chat()
+
+
+def _install_client(monkeypatch, error):
+    import httpx
+    made = []
+
+    def factory(**kwargs):
+        made.append(_FakeClient(error=error, **kwargs))
+        return made[-1]
+
+    monkeypatch.setenv("GROQ_API_KEY", "test")
+    monkeypatch.setattr(llm, "OpenAI", factory)
+    monkeypatch.setattr(llm, "_clients", {})
+    return made, httpx.Request("POST", "http://example.test")
+
+
+def test_client_has_a_short_timeout_and_no_hidden_sdk_retries(monkeypatch):
+    import openai
+    import httpx
+    made, _ = _install_client(monkeypatch, openai.APITimeoutError(request=httpx.Request("POST", "http://x.test")))
+    with pytest.raises(Exception):
+        llm._call_api("target", [{"role": "user", "content": "x"}], 0.7, False)
+    assert made[0].kwargs["max_retries"] == 0
+    assert made[0].kwargs["timeout"] <= 120
+
+
+def test_timeout_is_retried_like_a_rate_limit(monkeypatch):
+    import openai
+    _, req = _install_client(monkeypatch, None)
+    made, req = _install_client(monkeypatch, openai.APITimeoutError(request=req))
+    with pytest.raises(llm.RateLimited):
+        llm._call_api("target", [{"role": "user", "content": "x"}], 0.7, False)
+
+
+def test_connection_error_is_retried_like_a_rate_limit(monkeypatch):
+    import openai
+    _, req = _install_client(monkeypatch, None)
+    made, req = _install_client(monkeypatch, openai.APIConnectionError(request=req))
+    with pytest.raises(llm.RateLimited):
+        llm._call_api("target", [{"role": "user", "content": "x"}], 0.7, False)

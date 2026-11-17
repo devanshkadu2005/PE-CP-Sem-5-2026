@@ -6,7 +6,7 @@ import time
 from typing import Callable
 
 from dotenv import load_dotenv
-from openai import OpenAI, RateLimitError
+from openai import APIConnectionError, APITimeoutError, OpenAI, RateLimitError
 
 from promptlens import config
 
@@ -35,13 +35,15 @@ def _call_api(role: str, messages: list[dict], temperature: float, json_mode: bo
     if not key:
         raise LLMError(f"{cfg['key_env']} is not set. Put it in .env (see .env.example).")
     if role not in _clients:
-        _clients[role] = OpenAI(base_url=cfg["base_url"], api_key=key)
+        # SDK defaults (600s timeout, 2 silent retries) froze batch runs for up to 30 min on one stalled request.
+        # Fail fast instead; chat() retries with its own backoff.
+        _clients[role] = OpenAI(base_url=cfg["base_url"], api_key=key, timeout=90, max_retries=0)
     kwargs = {"model": cfg["model"], "messages": messages, "temperature": temperature}
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
     try:
         resp = _clients[role].chat.completions.create(**kwargs)
-    except RateLimitError as e:
+    except (RateLimitError, APITimeoutError, APIConnectionError) as e:  # transient: back off and retry
         raise RateLimited() from e
     except Exception as e:
         raise LLMError(f"API call failed ({cfg['model']}): {e}") from e
@@ -70,7 +72,7 @@ def chat(role: str, system: str, user: str, *, run: int = 0, json_mode: bool = F
             break
         except RateLimited:
             if attempt == 4:
-                raise LLMError("Rate limit hit 5 times in a row. Wait a minute and re-run; cached work is kept.")
+                raise LLMError("Rate limit or network timeout 5 times in a row. Re-run later; cached work is kept.")
             time.sleep(min(2 ** attempt * 5, 60))  # 5+10+20+40s: spans a free-tier per-minute window
     out = {"text": text, "tokens": tokens}
     path.parent.mkdir(parents=True, exist_ok=True)
