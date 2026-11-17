@@ -197,3 +197,34 @@ def test_summary_without_unchanged_prompts_has_no_empty_row(tmp_path):
     out.write_text(json.dumps(_record("a", "code", "p1", "p1 improved", 1.0)) + "\n", encoding="utf-8")
     evaluate.summary(results=out, out_dir=tmp_path)
     assert "unchanged" not in pd.read_csv(tmp_path / "summary.csv", index_col=0).index
+
+
+def test_run_accepts_a_form_style_csv(tmp_path, fakes):
+    path = tmp_path / "prompts.csv"
+    path.write_text("Domain,Quality,Prompt_Text\nCode,Bad,fix my code\nData,Good,summarize this csv\n", encoding="utf-8")
+    out = tmp_path / "results.jsonl"
+    evaluate.run(data=path, out=out)
+    rows = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
+    assert [(r["id"], r["domain"], r["source"], r["prompt"]) for r in rows] == [
+        ("p001", "code", "form", "fix my code"), ("p002", "data", "form", "summarize this csv")]
+
+
+def test_run_gives_a_clear_error_when_there_is_no_prompt_column(tmp_path, fakes):
+    path = tmp_path / "prompts.csv"
+    path.write_text("foo,bar\n1,2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="prompt"):
+        evaluate.run(data=path, out=tmp_path / "results.jsonl")
+
+
+def test_run_rejects_duplicate_ids(tmp_path, fakes):
+    csv = make_csv(tmp_path, [["a", "code", "f", "one"], ["a", "data", "f", "two"]])
+    with pytest.raises(ValueError, match="duplicate"):
+        evaluate.run(data=csv, out=tmp_path / "results.jsonl")
+
+
+def test_run_skips_blank_prompt_rows(tmp_path, fakes):
+    path = tmp_path / "prompts.csv"
+    path.write_text("Domain,Prompt_Text\nCode,fix my code\nCode,\nData,summarize this\n", encoding="utf-8")
+    out = tmp_path / "results.jsonl"
+    evaluate.run(data=path, out=out)
+    assert [json.loads(x)["id"] for x in out.read_text(encoding="utf-8").splitlines()] == ["p001", "p003"]

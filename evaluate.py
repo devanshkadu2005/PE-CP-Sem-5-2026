@@ -46,13 +46,33 @@ def _ensure_newline(path: Path) -> None:
             f.write(bytes([10]))
 
 
+def _load_prompts(path: Path) -> list[dict]:
+    """Read the prompt CSV. Accepts id,domain,source,prompt or a form-style export (Domain, Prompt_Text, ...)."""
+    df = _read_csv(path)
+    aliases = {"prompt_text": "prompt", "prompts": "prompt", "text": "prompt"}
+    df.columns = [aliases.get(c.strip().lower(), c.strip().lower()) for c in df.columns]
+    if "prompt" not in df.columns:
+        raise ValueError(f"{path} needs a 'prompt' column (or 'Prompt_Text'); found: {list(df.columns)}")
+    df = df.fillna("")
+    if "id" not in df.columns:
+        df["id"] = [f"p{i:03d}" for i in range(1, len(df) + 1)]  # numbered by row, so ids stay stable on re-runs
+    for col, default in (("domain", ""), ("source", "form")):
+        if col not in df.columns:
+            df[col] = default
+    df["domain"] = df["domain"].str.strip().str.lower()
+    df = df[df["prompt"].str.strip() != ""]
+    if df["id"].duplicated().any():
+        raise ValueError(f"duplicate ids in {path}: {sorted(df['id'][df['id'].duplicated()].unique())}")
+    return df.to_dict("records")
+
+
 def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> None:
-    rows = _read_csv(data).fillna("")
+    rows = _load_prompts(data)
     if limit:
-        rows = rows.head(limit)
+        rows = rows[:limit]
     out.parent.mkdir(parents=True, exist_ok=True)
     done = {r["id"] for r in _read_results(out)}
-    for r in rows.to_dict("records"):
+    for r in rows:
         if r["id"] in done:
             continue
         try:
@@ -202,7 +222,10 @@ def main() -> None:
     p_risk.add_argument("--limit", type=int, default=100)
     args = parser.parse_args()
     if args.cmd == "run":
-        run(limit=args.limit)
+        try:
+            run(limit=args.limit)
+        except ValueError as e:
+            raise SystemExit(f"Error: {e}")
     elif args.cmd == "summary":
         summary()
     elif args.cmd == "pairs":
