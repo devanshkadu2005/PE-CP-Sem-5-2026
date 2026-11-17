@@ -55,3 +55,15 @@ def test_apply_dispatches_by_name_and_rejects_unknown_names():
     assert t.apply("cot", "why is the sky blue")["changed"]
     with pytest.raises(ValueError, match="Unknown technique"):
         t.apply("magic", "x y z")
+
+
+def test_restructure_is_idempotent_on_text_that_is_already_structured():
+    first = t.restructure("Return it as a table. Write a recipe for pasta. Use at most 5 steps. I am cooking for four people.")
+    again = t.restructure(first["text"])
+    assert again["text"] == first["text"] and not again["changed"]
+
+
+def test_numbering_the_tasks_then_restructuring_keeps_the_numbered_steps():
+    stepped = t.number_steps("Write a recipe for pasta and then tell me how long it takes")["text"]
+    out = t.restructure(stepped)["text"]
+    assert "1. Write a recipe for pasta" in out and "2. Tell me how long it takes" in out and "1. 2." not in out

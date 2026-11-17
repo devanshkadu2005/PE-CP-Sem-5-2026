@@ -126,3 +126,13 @@ def test_technique_detection():
 def test_analyze_rejects_empty_prompts():
     with pytest.raises(ValueError):
         lint.analyze("   ")
+
+
+def test_numbered_and_bulleted_items_are_one_sentence_each():
+    got = [s["text"] for s in lint.split_sentences("Task:\n1. Write a recipe for pasta\n2. Tell me how long it takes\n- Use 5 steps.")]
+    assert got == ["Task:", "1. Write a recipe for pasta", "2. Tell me how long it takes", "- Use 5 steps."]
+
+
+def test_the_words_in_order_do_not_make_a_prompt_customer_support():
+    assert lint.classify("Do the following in order: write a recipe")[1] is None
+    assert lint.classify("my airtel wifi isnt working")[1] == "support"

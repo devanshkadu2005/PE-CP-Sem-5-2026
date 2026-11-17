@@ -79,7 +79,7 @@ KEYWORDS = {
 SUBDOMAINS = {
     "resume": r"\b(?:resume|cv|cover letter|internship|job application)\b",
     "academic": r"\b(?:essay|assignment|paper|thesis|citation|apa|bibliography|professor|lecture)\b",
-    "support": r"\b(?:wifi|router|airtel|customer|refund|order|invoice|billing|support|subscription|recharge)\b",
+    "support": r"\b(?:wifi|router|airtel|customer|refund|my order|invoice|billing|support|subscription|recharge)\b",
 }
 ROLE_BY_DOMAIN = {
     "resume": "You are an experienced technical recruiter.",
@@ -114,15 +114,20 @@ def estimate_tokens(text: str) -> int:
 
 # ---------------------------------------------------------------- parser
 
+LIST_ITEM = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+\S")
+
+
 def split_sentences(text: str) -> list[dict]:
+    """Sentences with their character spans. A numbered or bulleted item is one unit, even if it has full stops."""
     out = []
-    for m in re.finditer(r"[^.!?\n]+(?:[.!?]+|\n|$)", text):
-        raw = m.group(0)
-        stripped = raw.strip()
-        if not stripped:
-            continue
-        start = m.start() + (len(raw) - len(raw.lstrip()))
-        out.append({"text": stripped, "start": start, "end": start + len(stripped)})
+    for line in re.finditer(r"[^\n]+", text):
+        raw = line.group(0)
+        pieces = [(0, raw)] if LIST_ITEM.match(raw) else [(m.start(), m.group(0)) for m in re.finditer(r"[^.!?]+(?:[.!?]+|$)", raw)]
+        for offset, piece in pieces:
+            stripped = piece.strip()
+            if stripped:
+                start = line.start() + offset + (len(piece) - len(piece.lstrip()))
+                out.append({"text": stripped, "start": start, "end": start + len(stripped)})
     return out
 
 
