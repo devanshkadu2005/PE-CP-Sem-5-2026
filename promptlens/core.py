@@ -43,6 +43,8 @@ def _validate_analysis(d: dict) -> None:
     for key in ("task_type", "technique", "items", "risk"):
         if key not in d:
             raise ValueError(f"missing key: {key}")
+    if not isinstance(d["items"], dict):
+        raise ValueError("items must be an object")
     for item in config.ITEMS:
         entry = d["items"].get(item)
         if not isinstance(entry, dict) or not isinstance(entry.get("present"), bool) or not isinstance(entry.get("reason"), str):

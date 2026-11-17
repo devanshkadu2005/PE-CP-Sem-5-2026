@@ -121,3 +121,11 @@ def test_compare_default_order_is_stable_across_calls(monkeypatch):
     a = core.compare("same original", "improved", runs=3)
     b = core.compare("same original", "improved", runs=3)
     assert [x["improved_first"] for x in a["runs"]] == [x["improved_first"] for x in b["runs"]]
+
+
+def test_analyze_rejects_items_that_are_not_an_object(monkeypatch):
+    bad = _analysis()
+    bad["items"] = ["role", "task"]
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
+    with pytest.raises(ValueError):
+        core.analyze("hello")

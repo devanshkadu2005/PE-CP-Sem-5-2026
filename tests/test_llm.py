@@ -85,3 +85,22 @@ def test_demo_mode_cache_miss_raises(monkeypatch):
     monkeypatch.setattr(llm, "DEMO", True)
     with pytest.raises(llm.DemoMiss):
         llm.chat("target", "s", "u")
+
+
+def test_json_retry_success_is_replayable_offline(monkeypatch):
+    call, calls = fake(["bad", '{"ok": 1}'])
+    monkeypatch.setattr(llm, "_call_api", call)
+    assert llm.chat_json("analyzer", "s", "u") == {"ok": 1}
+    monkeypatch.setattr(llm, "DEMO", True)
+    assert llm.chat_json("analyzer", "s", "u") == {"ok": 1}
+    assert len(calls) == 2
+
+
+def test_rate_limit_backoff_spans_a_free_tier_minute(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    call, _ = fake([llm.RateLimited()])
+    monkeypatch.setattr(llm, "_call_api", call)
+    with pytest.raises(llm.LLMError):
+        llm.chat("target", "s", "u")
+    assert sum(sleeps) >= 60

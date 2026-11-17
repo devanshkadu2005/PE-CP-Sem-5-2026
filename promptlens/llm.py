@@ -68,7 +68,7 @@ def chat(role: str, system: str, user: str, *, run: int = 0, json_mode: bool = F
         except RateLimited:
             if attempt == 4:
                 raise LLMError("Rate limit hit 5 times in a row. Wait a minute and re-run; cached work is kept.")
-            time.sleep(min(2 ** attempt * 2, 30))
+            time.sleep(min(2 ** attempt * 5, 60))  # 5+10+20+40s: spans a free-tier per-minute window
     out = {"text": text, "tokens": tokens}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(out), encoding="utf-8")
@@ -76,7 +76,7 @@ def chat(role: str, system: str, user: str, *, run: int = 0, json_mode: bool = F
 
 
 def chat_json(role: str, system: str, user: str, validate: Callable[[dict], None] | None = None) -> dict:
-    last = None
+    last, bad_runs = None, []
     for run in (0, 1):  # retry passes run=1 so it never re-reads the bad cached answer
         out = chat(role, system, user, run=run, json_mode=True)
         try:
@@ -88,5 +88,7 @@ def chat_json(role: str, system: str, user: str, validate: Callable[[dict], None
             return data
         except (ValueError, KeyError, TypeError) as e:
             last = e
-            _path(role, system, user, run, True).unlink(missing_ok=True)  # a rerun must call the API again
+            bad_runs.append(run)
+    for run in bad_runs:  # only when both attempts failed: a rerun must call the API again
+        _path(role, system, user, run, True).unlink(missing_ok=True)
     raise LLMError(f"The model returned invalid JSON twice: {last}")
