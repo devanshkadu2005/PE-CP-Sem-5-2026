@@ -1,1 +1,506 @@
-<!doctype html><meta charset="utf-8"><title>PromptLens</title><h1>PromptLens</h1>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PromptLens</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --surface: #ffffff; --text: #1f2328; --muted: #667085; --line: #e3e6ea;
+    --accent: #1a73e8; --fix: #d93025; --cut: #6b7280; --replace: #1a73e8; --add: #188038;
+    --radius: 10px; --shadow: 0 8px 24px rgba(16, 24, 40, .16);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111317; --surface: #1a1d23; --text: #e8eaed; --muted: #9aa3af; --line: #2b3039;
+      --accent: #8ab4f8; --fix: #f28b82; --cut: #9aa0a6; --replace: #8ab4f8; --add: #81c995;
+      --shadow: 0 8px 24px rgba(0, 0, 0, .5);
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 18px; letter-spacing: -.01em; }
+  .brand small { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 8px; }
+  .spacer { flex: 1; }
+  .toggle { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; cursor: pointer; }
+  select, button { font: inherit; }
+  select { max-width: 280px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); }
+
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; max-width: 1200px; margin: 0 auto; padding: 24px; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); padding: 16px; } .side { position: static !important; max-height: none !important; } }
+
+  /* The editor: the textarea sits on top of a mirror that carries the coloured marks. Both must use identical metrics. */
+  .editor { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .editor:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+  #mirror, #box {
+    display: block; width: 100%; margin: 0; padding: 18px 20px; border: 0; outline: 0;
+    font: 16px/1.7 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: normal; word-spacing: normal;
+    white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; tab-size: 4; text-align: left;
+  }
+  #mirror { position: absolute; inset: 0; color: transparent; pointer-events: none; overflow: hidden; z-index: 0; }
+  #box { position: relative; z-index: 1; background: transparent; color: var(--text); resize: none; overflow: hidden; min-height: 240px; }
+  #box::placeholder { color: var(--muted); }
+  .m { border-radius: 3px; }
+  .m.fix { text-decoration: underline wavy var(--fix); text-decoration-thickness: 1.5px; text-underline-offset: 4px; background: color-mix(in srgb, var(--fix) 10%, transparent); }
+  .m.cut { text-decoration: line-through var(--cut); background: color-mix(in srgb, var(--cut) 16%, transparent); }
+  .m.replace { text-decoration: underline var(--replace); text-decoration-thickness: 2px; text-underline-offset: 4px; background: color-mix(in srgb, var(--replace) 11%, transparent); }
+  .m.hl { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  .status { margin: 10px 2px 0; color: var(--muted); font-size: 14px; min-height: 22px; }
+  .status.busy::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
+  .status.error { color: var(--fix); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 2px 0; font-size: 13px; color: var(--muted); }
+  .legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 6px; }
+  .legend .l-fix { border-top: 2px dotted var(--fix); } .legend .l-cut { border-color: var(--cut); } .legend .l-replace { border-color: var(--replace); } .legend .l-add { border-color: var(--add); }
+
+  .side { position: sticky; top: 16px; align-self: start; max-height: calc(100vh - 32px); overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; }
+  .muted { color: var(--muted); }
+  .score .big { font-size: 34px; font-weight: 700; letter-spacing: -.02em; }
+  .meta { color: var(--muted); font-size: 14px; text-transform: capitalize; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip { font-size: 12.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); text-transform: capitalize; cursor: default; }
+  .chip.ok { color: var(--add); border-color: color-mix(in srgb, var(--add) 45%, transparent); }
+  .chip.miss { color: var(--fix); border-color: color-mix(in srgb, var(--fix) 45%, transparent); }
+  .chip.na { color: var(--muted); }
+  .risk { background: color-mix(in srgb, var(--fix) 10%, var(--surface)); border-color: color-mix(in srgb, var(--fix) 50%, transparent); color: var(--text); }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--cut); border-radius: var(--radius); padding: 12px 14px; }
+  .card.fix { border-left-color: var(--fix); } .card.cut { border-left-color: var(--cut); } .card.replace { border-left-color: var(--replace); } .card.add { border-left-color: var(--add); }
+  .card-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .card-head b { text-transform: uppercase; letter-spacing: .04em; font-size: 12px; }
+  .principle { margin-left: auto; color: var(--muted); font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+  .diff { margin: 8px 0 4px; word-break: break-word; }
+  .diff del { color: var(--muted); text-decoration-color: var(--fix); }
+  .diff ins { text-decoration: none; background: color-mix(in srgb, var(--add) 14%, transparent); border-radius: 3px; padding: 0 2px; }
+  .where { font-size: 12.5px; }
+  .reason { font-size: 14px; color: var(--muted); margin-top: 4px; }
+  .actions { display: flex; gap: 8px; margin-top: 10px; }
+  button { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:focus-visible, select:focus-visible, .toggle input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { button.primary { color: #0b1220; } }
+  .empty { font-size: 14px; }
+
+  #tip { position: absolute; z-index: 30; width: min(330px, 92vw); box-shadow: var(--shadow); border-radius: var(--radius); }
+  #tip[hidden], [hidden] { display: none !important; }
+
+  .test { margin-top: 22px; }
+  .test h2 { font-size: 16px; margin: 0 0 4px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+  .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+  .metrics .big { font-size: 26px; font-weight: 700; }
+  .metrics span { display: block; color: var(--muted); font-size: 13px; }
+  details { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-top: 8px; background: var(--surface); }
+  summary { cursor: pointer; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+  @media (max-width: 700px) { .pair { grid-template-columns: 1fr; } }
+  .answer { white-space: pre-wrap; max-height: 260px; overflow: auto; font-size: 14px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .error { color: var(--fix); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">PromptLens <small>a prompt editor</small></div>
+  <div class="spacer"></div>
+  <select id="examples" aria-label="Example prompts" hidden></select>
+  <label class="toggle"><input type="checkbox" id="demo"> Demo mode (offline)</label>
+</header>
+
+<main>
+  <section>
+    <div class="editor">
+      <div id="mirror" aria-hidden="true"></div>
+      <textarea id="box" spellcheck="false" placeholder="Type or paste a prompt. When you pause, PromptLens marks what can be better."></textarea>
+    </div>
+    <div class="status" id="status" role="status" aria-live="polite">Start typing a prompt.</div>
+    <div class="legend" aria-hidden="true">
+      <span><i class="l-fix"></i>fix</span><span><i class="l-cut"></i>cut</span><span><i class="l-replace"></i>replace</span><span><i class="l-add"></i>add (right panel)</span>
+    </div>
+
+    <div class="panel test">
+      <h2>Test my edits</h2>
+      <div class="muted">Runs your starting prompt and your edited prompt through the same AI five times. A different AI judges each pair blind, in random order.</div>
+      <div class="row">
+        <button id="testBtn" class="primary" disabled>Test my edits</button>
+        <button id="rebase" disabled>Use current text as starting point</button>
+      </div>
+      <div id="testOut"></div>
+    </div>
+  </section>
+
+  <aside class="side" aria-label="Suggestions">
+    <div class="panel risk" id="risk" hidden></div>
+    <div class="panel" id="summary"></div>
+    <div id="cards"></div>
+    <button id="acceptAll" hidden>Accept all</button>
+  </aside>
+</main>
+
+<div id="tip" role="tooltip" hidden></div>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const box = $("box"), mirror = $("mirror"), statusEl = $("status"), tip = $("tip");
+  const DEBOUNCE_MS = 1500;
+  const KIND_LABEL = { fix: "Fix", cut: "Cut", replace: "Replace", add: "Add" };
+
+  let suggestions = [];      // suggestions for the current text, positions kept in sync as you type
+  let analysis = null, weights = null;
+  let lastAnalyzed = null;   // text of the last successful analysis
+  let startingPoint = null;  // baseline for "Test my edits": the text when it was first analyzed
+  let timer = null, controller = null, testing = false;
+  let tipId = null, hideTimer = null;
+  let examples = [];
+  const dismissed = new Set();
+
+  // ---------- helpers ----------
+  // Build DOM without innerHTML: suggestion text comes from a model and must never be parsed as HTML.
+  function h(tag, props = {}, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === "class") el.className = v;
+      else if (k === "dataset") Object.assign(el.dataset, v);
+      else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v);
+    }
+    el.append(...kids.flat().filter((x) => x != null && x !== false));
+    return el;
+  }
+  const key = (s) => `${s.kind}|${s.original}|${s.replacement}`;
+  const hasReplacement = (s) => s.replacement !== null && s.replacement !== undefined;
+  const visible = () => suggestions.filter((s) => !dismissed.has(key(s)));
+  const tidy = (t) => t.replace(/[ \t]{2,}/g, " ").trim();
+
+  function setStatus(text, busy = false, error = false) {
+    statusEl.textContent = text;
+    statusEl.className = "status" + (busy ? " busy" : "") + (error ? " error" : "");
+  }
+  function statusText() {
+    const n = visible().length;
+    if (!analysis) return "Start typing a prompt.";
+    return n === 0 ? "Looks good: no suggestions." : `${n} suggestion${n === 1 ? "" : "s"}`;
+  }
+
+  // Where is this suggestion's quoted text now? The model gave positions for the text it saw; you may have typed since,
+  // so look for the same words, preferring the occurrence closest to the old position. -1 means the words are gone.
+  function locate(s, text) {
+    const old = s.start ?? 0;
+    if (text.startsWith(s.original, old)) return old;
+    let best = -1, i = text.indexOf(s.original);
+    while (i !== -1) {
+      if (best === -1 || Math.abs(i - old) < Math.abs(best - old)) best = i;
+      i = text.indexOf(s.original, i + 1);
+    }
+    return best;
+  }
+  function syncPositions() {
+    const text = box.value;
+    suggestions = suggestions.filter((s) => {
+      if (s.kind === "add") return true;
+      const i = locate(s, text);
+      if (i < 0) return false;
+      s.start = i; s.end = i + s.original.length;
+      return true;
+    });
+  }
+
+  // ---------- rendering ----------
+  function fit() {
+    box.style.height = "auto";
+    box.style.height = Math.max(240, box.scrollHeight + 2) + "px";
+  }
+  function renderMirror() {
+    const text = box.value;
+    const marks = visible().filter((s) => s.kind !== "add").sort((a, b) => a.start - b.start);
+    const frag = document.createDocumentFragment();
+    let pos = 0;
+    for (const s of marks) {
+      if (s.start < pos) continue; // overlapping marks: the earlier one wins
+      frag.append(text.slice(pos, s.start));
+      frag.append(h("span", { class: `m ${s.kind}`, dataset: { id: s.id } }, text.slice(s.start, s.end)));
+      pos = s.end;
+    }
+    frag.append(text.slice(pos));
+    mirror.replaceChildren(frag);
+    mirror.style.height = box.offsetHeight + "px";
+  }
+  function highlight(id) {
+    for (const el of mirror.querySelectorAll(".m")) el.classList.toggle("hl", el.dataset.id === id);
+  }
+  function cardEl(s) {
+    const el = h("div", { class: `card ${s.kind}`, dataset: { id: s.id } });
+    el.append(h("div", { class: "card-head" }, h("b", {}, KIND_LABEL[s.kind]), h("span", { class: "principle" }, s.principle)));
+    if (s.kind === "add") {
+      el.append(hasReplacement(s)
+        ? h("div", { class: "diff" }, h("ins", {}, s.replacement))
+        : h("div", { class: "diff muted" }, "Needs something only you have."));
+      el.append(h("div", { class: "where muted" }, s.position === "start" ? "Goes at the start" : "Goes at the end"));
+    } else {
+      el.append(h("div", { class: "diff" }, h("del", {}, s.original),
+        hasReplacement(s) && s.replacement !== "" ? [" → ", h("ins", {}, s.replacement)] : null));
+    }
+    el.append(h("div", { class: "reason" }, s.reason));
+    const actions = h("div", { class: "actions" });
+    if (hasReplacement(s)) actions.append(h("button", { class: "primary", onclick: () => accept(s.id) }, s.kind === "cut" ? "Cut it" : "Accept"));
+    actions.append(h("button", { onclick: () => dismiss(s.id) }, "Dismiss"));
+    el.append(actions);
+    el.addEventListener("mouseenter", () => highlight(s.id));
+    el.addEventListener("mouseleave", () => highlight(null));
+    return el;
+  }
+  function renderSide() {
+    const risk = $("risk");
+    if (analysis && analysis.risk.flag) {
+      risk.hidden = false;
+      risk.replaceChildren(h("b", {}, "Possible instruction-override attempt. "), analysis.risk.reason || "This prompt tries to change the AI's rules.");
+    } else risk.hidden = true;
+
+    const sum = $("summary");
+    sum.replaceChildren();
+    if (!analysis) {
+      sum.append(h("div", { class: "muted empty" }, "Your prompt's score and checklist appear here after you pause."));
+    } else {
+      sum.append(h("div", { class: "score" }, h("span", { class: "big" }, analysis.score.toFixed(1)), h("span", { class: "muted" }, " / 10")));
+      sum.append(h("div", { class: "meta" }, `${analysis.task_type.replace("_", " ")} · ${analysis.technique}`));
+      const chips = h("div", { class: "chips" });
+      for (const [name, info] of Object.entries(analysis.items)) {
+        const w = weights ? weights[name] : 1;
+        const state = info.present ? "ok" : (w === 0 ? "na" : "miss");
+        const mark = state === "ok" ? "✓ " : state === "miss" ? "✗ " : "– ";
+        chips.append(h("span", { class: `chip ${state}`, title: info.reason + (state === "na" ? " (not needed for this task)" : "") }, mark + name.replace("_", " ")));
+      }
+      sum.append(chips);
+    }
+
+    const cards = $("cards");
+    cards.replaceChildren();
+    const list = visible();
+    if (analysis && list.length === 0) {
+      cards.append(h("div", { class: "panel muted empty" }, "No suggestions: this prompt already covers what matters for this task."));
+    }
+    const wrap = h("div", { style: "display:flex;flex-direction:column;gap:10px" }, list.map(cardEl));
+    cards.append(wrap);
+    $("acceptAll").hidden = list.filter(hasReplacement).length < 2;
+  }
+  function updateTestButtons() {
+    const changed = startingPoint !== null && box.value.trim() !== startingPoint.trim();
+    $("testBtn").disabled = testing || !changed;
+    $("rebase").disabled = testing || !changed;
+  }
+  function update() {
+    fit(); renderMirror(); renderSide(); updateTestButtons();
+    if (!statusEl.classList.contains("busy") && !statusEl.classList.contains("error") && box.value.trim() && box.value === lastAnalyzed) setStatus(statusText());
+  }
+
+  // ---------- hover cards on the marks ----------
+  function markAt(x, y) {
+    for (const el of mirror.querySelectorAll(".m")) {
+      for (const r of el.getClientRects()) {
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el;
+      }
+    }
+    return null;
+  }
+  function showTip(el) {
+    const s = suggestions.find((x) => x.id === el.dataset.id);
+    if (!s) return;
+    tipId = s.id;
+    tip.replaceChildren(cardEl(s));
+    tip.hidden = false;
+    const r = el.getClientRects()[0];
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - tip.offsetWidth - 12));
+    tip.style.left = left + window.scrollX + "px";
+    tip.style.top = r.bottom + window.scrollY + 8 + "px";
+    highlight(s.id);
+  }
+  function hideTip() { tip.hidden = true; tipId = null; highlight(null); }
+  function scheduleHide() { clearTimeout(hideTimer); hideTimer = setTimeout(hideTip, 250); }
+  box.addEventListener("mousemove", (e) => {
+    const el = markAt(e.clientX, e.clientY);
+    if (el) { clearTimeout(hideTimer); if (el.dataset.id !== tipId) showTip(el); }
+    else if (tipId) scheduleHide();
+  });
+  box.addEventListener("mouseleave", () => { if (tipId) scheduleHide(); });
+  tip.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+  tip.addEventListener("mouseleave", scheduleHide);
+
+  // ---------- accept / dismiss ----------
+  function setText(text) {
+    box.value = text;
+    hideTip();
+    syncPositions();
+    update();
+    schedule();
+  }
+  function accept(id) {
+    const s = suggestions.find((x) => x.id === id);
+    if (!s || !hasReplacement(s)) return;
+    const text = box.value;
+    let out;
+    if (s.kind === "add") {
+      out = s.position === "start" ? s.replacement + "\n" + text : text.replace(/\s+$/, "") + "\n\n" + s.replacement;
+    } else {
+      const i = locate(s, text);
+      if (i < 0) { suggestions = suggestions.filter((x) => x !== s); hideTip(); update(); return; } // the words are gone
+      out = tidy(text.slice(0, i) + s.replacement + text.slice(i + s.original.length));
+    }
+    suggestions = suggestions.filter((x) => x.id !== id);
+    setText(out);
+  }
+  function dismiss(id) {
+    const s = suggestions.find((x) => x.id === id);
+    if (s) dismissed.add(key(s));
+    suggestions = suggestions.filter((x) => x.id !== id);
+    hideTip();
+    update();
+  }
+  function acceptAll() {
+    let text = box.value;
+    const spans = [], adds = [];
+    for (const s of visible()) {
+      if (!hasReplacement(s)) continue;
+      if (s.kind === "add") adds.push(s);
+      else { const i = locate(s, text); if (i >= 0) spans.push({ s, i }); }
+    }
+    spans.sort((a, b) => a.i - b.i);
+    const kept = []; let end = -1;
+    for (const x of spans) if (x.i >= end) { kept.push(x); end = x.i + x.s.original.length; } // skip overlaps
+    for (const { s, i } of [...kept].reverse()) text = text.slice(0, i) + s.replacement + text.slice(i + s.original.length);
+    if (kept.length) text = tidy(text);
+    for (const s of adds.filter((a) => a.position === "start")) text = s.replacement + "\n" + text;
+    for (const s of adds.filter((a) => a.position === "end")) text = text.replace(/\s+$/, "") + "\n\n" + s.replacement;
+    const used = new Set([...kept.map((k) => k.s.id), ...adds.map((a) => a.id)]);
+    suggestions = suggestions.filter((s) => !used.has(s.id));
+    setText(text);
+  }
+  $("acceptAll").addEventListener("click", acceptAll);
+
+  // ---------- analysis (debounced) ----------
+  function clearAnalysis() {
+    clearTimeout(timer);
+    if (controller) controller.abort();
+    suggestions = []; analysis = null; weights = null; lastAnalyzed = null; startingPoint = null;
+    setStatus("Start typing a prompt.");
+  }
+  function schedule() {
+    clearTimeout(timer);
+    const text = box.value;
+    if (!text.trim()) { clearAnalysis(); update(); return; }
+    if (text === lastAnalyzed) { setStatus(statusText()); return; }
+    setStatus("Waiting for you to pause…");
+    timer = setTimeout(analyze, DEBOUNCE_MS);
+  }
+  async function analyze() {
+    const sent = box.value;
+    if (!sent.trim() || sent === lastAnalyzed) return;
+    if (controller) controller.abort(); // a newer request replaces an older one
+    controller = new AbortController();
+    const mine = controller;
+    setStatus("Checking…", true);
+    try {
+      const res = await fetch("/api/suggest", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify({ prompt: sent }), signal: mine.signal });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Server error ${res.status}`);
+      lastAnalyzed = sent; analysis = data; weights = data.weights;
+      if (startingPoint === null) startingPoint = sent;
+      suggestions = (data.suggestions || []).filter((s) => !dismissed.has(key(s)));
+      syncPositions(); // you may have kept typing while the model was thinking
+      setStatus(statusText());
+      update();
+      if (box.value !== sent) schedule();
+    } catch (e) {
+      if (e.name === "AbortError") return;
+      setStatus(e.message || "Could not reach the server.", false, true);
+    }
+  }
+  box.addEventListener("input", () => { syncPositions(); hideTip(); update(); schedule(); });
+  window.addEventListener("resize", () => { fit(); renderMirror(); });
+
+  // ---------- Test my edits ----------
+  const WINNER = { improved: "your edit won", original: "starting point won", tie: "tie" };
+  function renderResult(data, original, improved) {
+    const out = $("testOut");
+    const tok = (n) => (n == null ? "?" : Math.round(n).toLocaleString());
+    out.replaceChildren(
+      h("div", { class: "metrics" },
+        h("div", {}, h("div", { class: "big" }, `${Math.round(data.win_rate * 100)}%`), h("span", {}, "win rate of your edit")),
+        h("div", {}, h("div", { class: "big" }, tok(data.avg_tokens_original)), h("span", {}, "avg tokens, starting point")),
+        h("div", {}, h("div", { class: "big" }, tok(data.avg_tokens_improved)), h("span", {}, "avg tokens, your edit"))),
+      h("div", { class: "muted" }, "Win rate is the share of blind verdicts for your edit (a tie counts half). Read it next to the token counts: a longer answer can win just by being longer."),
+      h("details", {}, h("summary", {}, "The two prompts that were compared"),
+        h("div", { class: "pair" }, h("div", {}, h("b", {}, "Starting point"), h("div", { class: "answer" }, original)),
+                                    h("div", {}, h("b", {}, "Your edit"), h("div", { class: "answer" }, improved)))),
+      ...data.runs.map((r, i) => h("details", {}, h("summary", {}, `Run ${i + 1}: ${WINNER[r.winner] || r.winner}`),
+        h("div", { class: "pair" },
+          h("div", {}, h("b", {}, "Starting point's answer"), h("div", { class: "answer" }, r.output_original)),
+          h("div", {}, h("b", {}, "Your edit's answer"), h("div", { class: "answer" }, r.output_improved))),
+        h("div", { class: "muted", style: "margin-top:8px" }, `Judge: ${r.reason}`))));
+  }
+  async function testEdits() {
+    const original = startingPoint, improved = box.value;
+    testing = true; updateTestButtons();
+    $("testOut").replaceChildren(h("div", { class: "status busy" }, "Running 5 blind comparisons. This can take a few minutes…"));
+    try {
+      const res = await fetch("/api/compare", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                body: JSON.stringify({ original, improved }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Server error ${res.status}`);
+      renderResult(data, original, improved);
+    } catch (e) {
+      $("testOut").replaceChildren(h("div", { class: "error" }, e.message || "Could not reach the server."));
+    } finally {
+      testing = false; updateTestButtons();
+    }
+  }
+  $("testBtn").addEventListener("click", testEdits);
+  $("rebase").addEventListener("click", () => { startingPoint = box.value; $("testOut").replaceChildren(); updateTestButtons(); });
+
+  // ---------- demo mode + examples ----------
+  async function loadExamples() {
+    try {
+      const res = await fetch("/api/examples");
+      examples = (await res.json()).prompts || [];
+    } catch { examples = []; }
+    const sel = $("examples");
+    sel.replaceChildren(h("option", { value: "" }, examples.length ? "Pick an example prompt…" : "No saved examples yet"),
+      ...examples.map((p, i) => h("option", { value: String(i) }, p.length > 70 ? p.slice(0, 70) + "…" : p)));
+  }
+  async function setDemo(on) {
+    try {
+      await fetch("/api/demo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) });
+    } catch { /* the toggle just won't take effect */ }
+    $("examples").hidden = !on;
+    if (on) await loadExamples();
+  }
+  $("demo").addEventListener("change", () => setDemo($("demo").checked));
+  $("examples").addEventListener("change", () => {
+    const i = $("examples").value;
+    if (i === "") return;
+    clearAnalysis();
+    dismissed.clear();
+    box.value = examples[Number(i)];
+    update();
+    analyze(); // an example is a whole new prompt: no need to wait for a pause
+  });
+
+  // ---------- start ----------
+  (async () => {
+    try {
+      const state = await (await fetch("/api/state")).json();
+      $("demo").checked = state.demo;
+      if (state.demo) await setDemo(true);
+    } catch { /* offline server? the page still works once it is back */ }
+  })();
+  update();
+})();
+</script>
+</body>
+</html>
