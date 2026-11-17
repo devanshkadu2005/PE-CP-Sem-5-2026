@@ -133,6 +133,29 @@ def suggest(prompt: str) -> dict:
     return result
 
 
+def apply(prompt: str, suggestions: list[dict], ids: set[str] | None = None) -> str:
+    """Apply chosen suggestions (all that have a replacement when ids is None). Advice-only ones are skipped; a span
+    that overlaps an earlier one is skipped so the text is never garbled."""
+    chosen = [s for s in suggestions if s.get("replacement") is not None and (ids is None or s["id"] in ids)]
+    spans, last_end = [], -1
+    for s in sorted((s for s in chosen if s["kind"] != "add"), key=lambda s: s["start"]):
+        if s["start"] >= last_end:
+            spans.append(s)
+            last_end = s["end"]
+    text = prompt
+    for s in reversed(spans):  # right to left keeps earlier offsets valid
+        text = text[:s["start"]] + s["replacement"] + text[s["end"]:]
+    if spans:
+        text = re.sub(r"[ \t]{2,}", " ", text).strip()  # cuts leave double spaces behind
+    for s in chosen:
+        if s["kind"] == "add" and s["position"] == "start":
+            text = s["replacement"] + "\n" + text
+    for s in chosen:
+        if s["kind"] == "add" and s["position"] == "end":
+            text = text.rstrip() + "\n\n" + s["replacement"]
+    return text
+
+
 def _validate_rewrite(d: dict, original: str = "") -> None:
     if not isinstance(d.get("improved"), str) or not d["improved"].strip():
         raise ValueError("missing improved prompt")

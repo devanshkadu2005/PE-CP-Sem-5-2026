@@ -324,3 +324,44 @@ def test_suggest_replace_with_empty_text_is_shown_as_a_cut(monkeypatch):
     monkeypatch.setattr(core.llm, "chat_json", _fake_json(_suggest_reply([_s("replace", "i think", "", "task clarity")])))
     s = core.suggest("it is in the react component i think")["suggestions"][0]
     assert (s["kind"], s["replacement"]) == ("cut", "")
+
+
+# ---- apply() ----
+
+def _sug(sid, kind, start=None, end=None, replacement=None, position=None):
+    return {"id": sid, "kind": kind, "principle": "task clarity", "original": "", "replacement": replacement,
+            "start": start, "end": end, "position": position, "reason": "", "source": "llm"}
+
+
+def test_apply_replace_and_cut_tidies_spacing():
+    prompt = "explain this error please do it fast"
+    sugs = [_sug("a", "replace", 8, 18, "the TypeError below"), _sug("b", "cut", 19, 36, "")]
+    assert core.apply(prompt, sugs) == "explain the TypeError below"
+
+
+def test_apply_only_the_chosen_ids():
+    prompt = "explain this error please do it fast"
+    sugs = [_sug("a", "replace", 8, 18, "the TypeError below"), _sug("b", "cut", 19, 36, "")]
+    assert core.apply(prompt, sugs, ids={"b"}) == "explain this error"
+    assert core.apply(prompt, sugs, ids=set()) == prompt
+
+
+def test_apply_skips_a_suggestion_that_overlaps_an_earlier_one():
+    prompt = "abcdefghijklmnopqrstuvwxyz"
+    sugs = [_sug("late", "replace", 5, 15, "LATE"), _sug("early", "replace", 0, 10, "EARLY")]
+    assert core.apply(prompt, sugs) == "EARLYklmnopqrstuvwxyz"
+
+
+def test_apply_adds_at_start_and_end():
+    sugs = [_sug("r", "add", replacement="You are a physics teacher.", position="start"),
+            _sug("f", "add", replacement="Answer in a table.", position="end")]
+    assert core.apply("explain tides  ", sugs) == "You are a physics teacher.\nexplain tides\n\nAnswer in a table."
+
+
+def test_apply_ignores_advice_only_suggestions():
+    sugs = [_sug("m", "add", replacement=None, position="end"), _sug("x", "fix", 0, 7, None)]
+    assert core.apply("explain tides", sugs) == "explain tides"
+
+
+def test_apply_without_suggestions_leaves_the_text_alone():
+    assert core.apply("keep  the   spacing", []) == "keep  the   spacing"
