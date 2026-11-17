@@ -1,0 +1,57 @@
+import pytest
+
+from promptlens import techniques as t
+
+
+def test_add_role_picks_the_role_from_the_domain_and_is_idempotent():
+    out = t.add_role("make my resume sound better for an amazon internship")
+    assert out["text"].startswith("You are an experienced technical recruiter.\n") and out["changed"]
+    again = t.add_role(out["text"])
+    assert not again["changed"] and again["text"] == out["text"]
+
+
+def test_few_shot_chain_of_thought_and_self_check_append_once():
+    for fn, marker in ((t.add_few_shot, "Example:"), (t.add_chain_of_thought, "step by step"), (t.add_self_check, "check your answer")):
+        first = fn("classify these reviews as positive or negative")
+        assert marker in first["text"] and first["changed"]
+        assert not fn(first["text"])["changed"]
+
+
+def test_output_format_uses_the_task_default_or_the_requested_kind():
+    assert "table" in t.add_output_format("analyze this sales dataset for trends")["text"]
+    assert "valid JSON" in t.add_output_format("list three fruits", "json")["text"]
+    assert not t.add_output_format("list three fruits as bullet points")["changed"]
+
+
+def test_delimit_fences_the_longest_paragraph_and_needs_a_separate_paragraph():
+    body = "alpha " * 60
+    out = t.delimit("Summarize this.\n\n" + body)
+    assert '"""\n' + body.strip() + '\n"""' in out["text"]
+    assert not t.delimit("Summarize this text: " + body)["changed"]  # no separate paragraph to fence
+
+
+def test_number_steps_splits_two_tasks_in_one_sentence():
+    out = t.number_steps("make a graph of sales and then tell me why it dropped")
+    assert out["text"] == "Do the following in order:\n1. Make a graph of sales\n2. Tell me why it dropped"
+    assert not t.number_steps("write a poem about tides")["changed"]
+
+
+def test_restructure_orders_the_parts_and_drops_filler():
+    prompt = ("Return it as a table. Use at most 5 steps. Write a recipe for pasta. You are a chef. "
+              "I am cooking for four people. please do it fast")
+    out = t.restructure(prompt)["text"]
+    order = [out.index(h) for h in ("Role:", "Context:", "Task:", "Constraints:", "Output format:")]
+    assert order == sorted(order)
+    assert "please do it fast" not in out and "- Use at most 5 steps." in out
+
+
+def test_restructure_keeps_pasted_data_verbatim_under_input():
+    body = "data " * 80
+    out = t.restructure("Summarize the text below in two lines.\n\n" + body)["text"]
+    assert out.startswith("Task: Summarize the text below in two lines.") and '"""\n' + body.strip() in out
+
+
+def test_apply_dispatches_by_name_and_rejects_unknown_names():
+    assert t.apply("cot", "why is the sky blue")["changed"]
+    with pytest.raises(ValueError, match="Unknown technique"):
+        t.apply("magic", "x y z")
