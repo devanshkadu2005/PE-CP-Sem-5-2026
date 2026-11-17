@@ -46,6 +46,8 @@ def _call_api(role: str, messages: list[dict], temperature: float, json_mode: bo
     kwargs = {"model": cfg["model"], "messages": messages, "temperature": temperature}
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
+    if cfg.get("extra"):
+        kwargs["extra_body"] = cfg["extra"]
     try:
         resp = _clients[role].chat.completions.create(**kwargs)
     except RateLimitError as e:
@@ -64,8 +66,18 @@ def _call_api(role: str, messages: list[dict], temperature: float, json_mode: bo
 
 def _path(role, system, user, run, json_mode):
     cfg = config.ROLES[role]
-    raw = json.dumps([cfg["model"], cfg["temperature"], system, user, run, json_mode])
+    raw = json.dumps([cfg["model"], cfg["temperature"], cfg.get("extra", {}), system, user, run, json_mode])
     return config.CACHE_DIR / f"{hashlib.sha256(raw.encode()).hexdigest()}.json"
+
+
+def _call_with_backoff(role: str, messages: list[dict], json_mode: bool) -> tuple[str, int]:
+    for attempt in range(5):
+        try:
+            return _call_api(role, messages, config.ROLES[role]["temperature"], json_mode)
+        except RateLimited:
+            if attempt == 4:
+                raise LLMError("Rate limit or network timeout 5 times in a row. Re-run later; cached work is kept.")
+            time.sleep(min(2 ** attempt * 5, 60))  # 5+10+20+40s: spans a free-tier per-minute window
 
 
 def chat(role: str, system: str, user: str, *, run: int = 0, json_mode: bool = False) -> dict:
@@ -78,14 +90,12 @@ def chat(role: str, system: str, user: str, *, run: int = 0, json_mode: bool = F
     if DEMO:
         raise DemoMiss("Not in the demo cache. Pick one of the example prompts.")
     messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}]
-    for attempt in range(5):
-        try:
-            text, tokens = _call_api(role, messages, config.ROLES[role]["temperature"], json_mode)
+    for _ in range(3):  # a reasoning model can spend every token thinking and return nothing
+        text, tokens = _call_with_backoff(role, messages, json_mode)
+        if text.strip():
             break
-        except RateLimited:
-            if attempt == 4:
-                raise LLMError("Rate limit or network timeout 5 times in a row. Re-run later; cached work is kept.")
-            time.sleep(min(2 ** attempt * 5, 60))  # 5+10+20+40s: spans a free-tier per-minute window
+    else:
+        raise LLMError("The model returned an empty answer 3 times (its hidden reasoning used the whole token budget).")
     out = {"text": text, "tokens": tokens}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

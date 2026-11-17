@@ -5,9 +5,11 @@ GROQ_URL = "https://api.groq.com/openai/v1"
 # One entry per role; any role can point at another OpenAI-compatible endpoint.
 # analyzer and judge must stay in different model families (judge bias control).
 ROLES = {
-    "analyzer": {"model": "qwen/qwen3.8-27b", "base_url": GROQ_URL, "key_env": "GROQ_API_KEY", "temperature": 0},
-    "target": {"model": "openai/gpt-oss-20b", "base_url": GROQ_URL, "key_env": "GROQ_API_KEY", "temperature": 0.7},
-    "judge": {"model": "openai/gpt-oss-120b", "base_url": GROQ_URL, "key_env": "GROQ_API_KEY", "temperature": 0},
+    "analyzer": {"model": "qwen/qwen3.8-27b", "base_url": GROQ_URL, "key_env": "GROQ_API_KEY", "temperature": 0, "extra": {}},
+    "target": {"model": "openai/gpt-oss-20b", "base_url": GROQ_URL, "key_env": "GROQ_API_KEY", "temperature": 0.7,
+               "extra": {"reasoning_effort": "low"}},  # fewer hidden tokens: the free tier is 200k tokens/day
+    "judge": {"model": "openai/gpt-oss-120b", "base_url": GROQ_URL, "key_env": "GROQ_API_KEY", "temperature": 0,
+              "extra": {"reasoning_effort": "low"}},
 }
 
 RUNS = 5  # judged comparisons per prompt; 3 was too noisy to separate prompts

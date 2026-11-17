@@ -209,3 +209,60 @@ def test_per_minute_429_is_still_retried(monkeypatch):
     _install_client(monkeypatch, err)
     with pytest.raises(llm.RateLimited):
         llm._call_api("judge", [{"role": "user", "content": "x"}], 0, False)
+
+
+class _RecordingClient:
+    def __init__(self, **kwargs):
+        self.calls = []
+        outer = self
+
+        class _Completions:
+            def create(self, **kw):
+                outer.calls.append(kw)
+                from types import SimpleNamespace as NS
+                return NS(choices=[NS(message=NS(content="ok"))], usage=NS(total_tokens=5))
+
+        class _Chat:
+            completions = _Completions()
+
+        self.chat = _Chat()
+
+
+def test_cache_key_changes_when_extra_changes(monkeypatch):
+    before = llm._path("judge", "s", "u", 0, False)
+    monkeypatch.setitem(llm.config.ROLES["judge"], "extra", {"reasoning_effort": "high"})
+    assert llm._path("judge", "s", "u", 0, False) != before
+
+
+def test_call_api_sends_extra_body_only_when_configured(monkeypatch):
+    clients = []
+
+    def factory(**kwargs):
+        clients.append(_RecordingClient(**kwargs))
+        return clients[-1]
+
+    monkeypatch.setenv("GROQ_API_KEY", "test")
+    monkeypatch.setattr(llm, "OpenAI", factory)
+    monkeypatch.setattr(llm, "_clients", {})
+    llm._call_api("judge", [{"role": "user", "content": "x"}], 0, False)
+    llm._call_api("analyzer", [{"role": "user", "content": "x"}], 0, False)
+    by_role = {c.calls[0]["model"]: c.calls[0] for c in clients}
+    assert by_role[llm.config.ROLES["judge"]["model"]]["extra_body"] == {"reasoning_effort": "low"}
+    assert "extra_body" not in by_role[llm.config.ROLES["analyzer"]["model"]]
+
+
+def test_empty_answer_is_retried_and_never_cached(monkeypatch):
+    call, calls = fake(["", "real answer"])
+    monkeypatch.setattr(llm, "_call_api", call)
+    assert llm.chat("target", "s", "u")["text"] == "real answer"
+    assert len(calls) == 2
+    assert llm.chat("target", "s", "u")["text"] == "real answer"  # served from cache, no third call
+    assert len(calls) == 2
+
+
+def test_always_empty_answer_raises_a_clear_error(monkeypatch):
+    call, calls = fake(["   "])
+    monkeypatch.setattr(llm, "_call_api", call)
+    with pytest.raises(llm.LLMError, match="empty"):
+        llm.chat("target", "s", "u")
+    assert len(calls) == 3
