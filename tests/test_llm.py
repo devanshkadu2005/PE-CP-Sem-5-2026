@@ -1,0 +1,87 @@
+import pytest
+from promptlens import llm
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm.config, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(llm, "DEMO", False)
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+
+
+def fake(responses):
+    calls = []
+
+    def _call(role, messages, temperature, json_mode):
+        calls.append(role)
+        r = responses[min(len(calls) - 1, len(responses) - 1)]
+        if isinstance(r, Exception):
+            raise r
+        return r, 10
+
+    return _call, calls
+
+
+def test_cache_hit_skips_api(monkeypatch):
+    call, calls = fake(["hi"])
+    monkeypatch.setattr(llm, "_call_api", call)
+    assert llm.chat("target", "s", "u")["text"] == "hi"
+    assert llm.chat("target", "s", "u")["text"] == "hi"
+    assert len(calls) == 1
+
+
+def test_different_run_index_is_a_different_cache_entry(monkeypatch):
+    call, calls = fake(["a", "b"])
+    monkeypatch.setattr(llm, "_call_api", call)
+    llm.chat("target", "s", "u", run=0)
+    llm.chat("target", "s", "u", run=1)
+    assert len(calls) == 2
+
+
+def test_chat_json_retries_once_then_raises(monkeypatch):
+    call, calls = fake(["not json", "still not json"])
+    monkeypatch.setattr(llm, "_call_api", call)
+    with pytest.raises(llm.LLMError):
+        llm.chat_json("analyzer", "s", "u")
+    assert len(calls) == 2
+
+
+def test_chat_json_retries_when_validate_rejects(monkeypatch):
+    call, calls = fake(['{"winner": "9"}', '{"winner": "1"}'])
+    monkeypatch.setattr(llm, "_call_api", call)
+
+    def validate(d):
+        if d["winner"] not in {"1", "2", "tie"}:
+            raise ValueError("bad winner")
+
+    assert llm.chat_json("judge", "s", "u", validate)["winner"] == "1"
+
+
+def test_failed_json_is_not_stuck_in_cache(monkeypatch):
+    call, _ = fake(["bad", "bad"])
+    monkeypatch.setattr(llm, "_call_api", call)
+    with pytest.raises(llm.LLMError):
+        llm.chat_json("analyzer", "s", "u")
+    call, _ = fake(['{"ok": 1}'])
+    monkeypatch.setattr(llm, "_call_api", call)
+    assert llm.chat_json("analyzer", "s", "u") == {"ok": 1}
+
+
+def test_rate_limit_backs_off_then_succeeds(monkeypatch):
+    call, calls = fake([llm.RateLimited(), "ok"])
+    monkeypatch.setattr(llm, "_call_api", call)
+    assert llm.chat("target", "s", "u")["text"] == "ok"
+
+
+def test_rate_limit_gives_up_after_5(monkeypatch):
+    call, calls = fake([llm.RateLimited()])
+    monkeypatch.setattr(llm, "_call_api", call)
+    with pytest.raises(llm.LLMError):
+        llm.chat("target", "s", "u")
+    assert len(calls) == 5
+
+
+def test_demo_mode_cache_miss_raises(monkeypatch):
+    monkeypatch.setattr(llm, "DEMO", True)
+    with pytest.raises(llm.DemoMiss):
+        llm.chat("target", "s", "u")

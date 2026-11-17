@@ -1,0 +1,92 @@
+"""The only module that touches the network: cache, retry, JSON validation, demo mode."""
+import hashlib
+import json
+import os
+import time
+from typing import Callable
+
+from dotenv import load_dotenv
+from openai import OpenAI, RateLimitError
+
+from promptlens import config
+
+load_dotenv()
+DEMO = os.getenv("PROMPTLENS_DEMO") == "1"  # replay cache only; the UI may flip this
+
+
+class LLMError(Exception):
+    pass
+
+
+class DemoMiss(LLMError):
+    pass
+
+
+class RateLimited(Exception):
+    pass
+
+
+_clients: dict[str, OpenAI] = {}
+
+
+def _call_api(role: str, messages: list[dict], temperature: float, json_mode: bool) -> tuple[str, int]:
+    cfg = config.ROLES[role]
+    key = os.getenv(cfg["key_env"])
+    if not key:
+        raise LLMError(f"{cfg['key_env']} is not set. Put it in .env (see .env.example).")
+    if role not in _clients:
+        _clients[role] = OpenAI(base_url=cfg["base_url"], api_key=key)
+    kwargs = {"model": cfg["model"], "messages": messages, "temperature": temperature}
+    if json_mode:
+        kwargs["response_format"] = {"type": "json_object"}
+    try:
+        resp = _clients[role].chat.completions.create(**kwargs)
+    except RateLimitError as e:
+        raise RateLimited() from e
+    except Exception as e:
+        raise LLMError(f"API call failed ({cfg['model']}): {e}") from e
+    return resp.choices[0].message.content or "", resp.usage.total_tokens if resp.usage else 0
+
+
+def _path(role, system, user, run, json_mode):
+    cfg = config.ROLES[role]
+    raw = json.dumps([cfg["model"], cfg["temperature"], system, user, run, json_mode])
+    return config.CACHE_DIR / f"{hashlib.sha256(raw.encode()).hexdigest()}.json"
+
+
+def chat(role: str, system: str, user: str, *, run: int = 0, json_mode: bool = False) -> dict:
+    path = _path(role, system, user, run, json_mode)
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    if DEMO:
+        raise DemoMiss("Not in the demo cache. Pick one of the example prompts.")
+    messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}]
+    for attempt in range(5):
+        try:
+            text, tokens = _call_api(role, messages, config.ROLES[role]["temperature"], json_mode)
+            break
+        except RateLimited:
+            if attempt == 4:
+                raise LLMError("Rate limit hit 5 times in a row. Wait a minute and re-run; cached work is kept.")
+            time.sleep(min(2 ** attempt * 2, 30))
+    out = {"text": text, "tokens": tokens}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out), encoding="utf-8")
+    return out
+
+
+def chat_json(role: str, system: str, user: str, validate: Callable[[dict], None] | None = None) -> dict:
+    last = None
+    for run in (0, 1):  # retry passes run=1 so it never re-reads the bad cached answer
+        out = chat(role, system, user, run=run, json_mode=True)
+        try:
+            data = json.loads(out["text"])
+            if not isinstance(data, dict):
+                raise ValueError("expected a JSON object")
+            if validate:
+                validate(data)
+            return data
+        except (ValueError, KeyError, TypeError) as e:
+            last = e
+            _path(role, system, user, run, True).unlink(missing_ok=True)  # a rerun must call the API again
+    raise LLMError(f"The model returned invalid JSON twice: {last}")
