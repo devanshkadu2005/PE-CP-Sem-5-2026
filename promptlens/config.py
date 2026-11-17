@@ -10,7 +10,7 @@ ROLES = {
     "judge": {"model": "openai/gpt-oss-120b", "base_url": GROQ_URL, "key_env": "GROQ_API_KEY", "temperature": 0},
 }
 
-RUNS = 3
+RUNS = 5  # judged comparisons per prompt; 3 was too noisy to separate prompts
 MAX_PROMPT_CHARS = 4000
 CACHE_DIR = Path("cache")
 

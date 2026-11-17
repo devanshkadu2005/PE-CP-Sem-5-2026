@@ -170,3 +170,30 @@ def test_run_survives_a_truncated_last_line(tmp_path, fakes):
     assert parsed == ["a", "b"]
     evaluate.summary(results=out, out_dir=tmp_path)
     assert (tmp_path / "summary.csv").exists()
+
+
+def _record(rid, domain, prompt, improved, win_rate):
+    return {"id": rid, "domain": domain, "source": "t", "prompt": prompt, "improved_filled": improved,
+            "analysis": {"score": 5.0}, "rewrite": {},
+            "compare": {"runs": [], "win_rate": win_rate, "avg_tokens_original": 100.0, "avg_tokens_improved": 120.0}}
+
+
+def test_summary_separates_rewritten_from_unchanged_prompts(tmp_path):
+    records = [_record("a", "academic", "p1", "p1 improved", 1.0),
+               _record("b", "code", "p2", "p2 improved", 0.5),
+               _record("c", "data", "p3", "p3", 0.0)]  # unchanged: improved == original
+    out = tmp_path / "results.jsonl"
+    out.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    evaluate.summary(results=out, out_dir=tmp_path)
+    s = pd.read_csv(tmp_path / "summary.csv", index_col=0)
+    assert (s.loc["overall", "n"], s.loc["overall", "win_rate"]) == (3, 0.5)
+    assert (s.loc["rewritten", "n"], s.loc["rewritten", "win_rate"]) == (2, 0.75)
+    assert (s.loc["unchanged", "n"]) == 1
+    assert list(pd.read_csv(tmp_path / "losses.csv")["id"]) == []  # unchanged prompts are not "losses"
+
+
+def test_summary_without_unchanged_prompts_has_no_empty_row(tmp_path):
+    out = tmp_path / "results.jsonl"
+    out.write_text(json.dumps(_record("a", "code", "p1", "p1 improved", 1.0)) + "\n", encoding="utf-8")
+    evaluate.summary(results=out, out_dir=tmp_path)
+    assert "unchanged" not in pd.read_csv(tmp_path / "summary.csv", index_col=0).index

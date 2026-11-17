@@ -79,13 +79,17 @@ def summary(results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:
         return
     df = pd.DataFrame([{
         "id": r["id"], "domain": r["domain"], "prompt": r["prompt"],
+        "rewritten": r["improved_filled"] != r["prompt"],  # unchanged prompts give identical answers: 0.5 by construction
         "win_rate": r["compare"]["win_rate"],
         "avg_tokens_original": r["compare"]["avg_tokens_original"],
         "avg_tokens_improved": r["compare"]["avg_tokens_improved"],
         "avg_score": r["analysis"]["score"]} for r in records])
     cols = ["win_rate", "avg_tokens_original", "avg_tokens_improved", "avg_score"]
-    table = pd.concat([df[cols].mean().to_frame("overall").T, df.groupby("domain")[cols].mean()])
-    table.insert(0, "n", [len(df)] + [int(x) for x in df.groupby("domain").size()])
+    groups = {"overall": df, "rewritten": df[df["rewritten"]], "unchanged": df[~df["rewritten"]]}
+    groups.update({domain: g for domain, g in df.groupby("domain")})
+    rows = {name: {"n": len(g), **g[cols].mean().to_dict()} for name, g in groups.items() if len(g)}
+    table = pd.DataFrame(rows).T
+    table["n"] = table["n"].astype(int)
     table = table.round(2)
     out_dir.mkdir(parents=True, exist_ok=True)
     table.to_csv(out_dir / "summary.csv", index_label="group", encoding="utf-8-sig")
@@ -102,7 +106,7 @@ def summary(results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:
     fig.savefig(out_dir / "win_rate_by_domain.png", dpi=150)
     plt.close(fig)
 
-    losses = df[df["win_rate"] < 0.5].copy()
+    losses = df[df["rewritten"] & (df["win_rate"] < 0.5)].copy()
     losses["token_increase"] = losses["avg_tokens_improved"] - losses["avg_tokens_original"]
     losses[["id", "domain", "prompt", "win_rate", "token_increase"]].to_csv(out_dir / "losses.csv", index=False, encoding="utf-8-sig")
 
