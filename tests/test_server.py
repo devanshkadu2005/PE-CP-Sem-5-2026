@@ -123,3 +123,35 @@ def test_examples_skip_broken_lines_and_duplicates(base, tmp_path):
     assert json.loads(call(base, "/api/examples")[1]) == {"prompts": ["one", "two"]}
     (tmp_path / "results.jsonl").unlink()
     assert json.loads(call(base, "/api/examples")[1]) == {"prompts": []}
+
+
+def test_post_without_a_json_content_type_is_rejected(base):
+    """A web page you visit could otherwise POST to the local server and spend your API quota."""
+    req = urllib.request.Request(base + "/api/suggest", data=b'{"prompt": "hi"}', method="POST",
+                                 headers={"Content-Type": "text/plain"})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=10)
+    assert e.value.code == 415
+
+
+def test_a_foreign_host_header_is_rejected(base):
+    """DNS-rebinding guard: only 127.0.0.1 / localhost may address the server."""
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", int(base.rsplit(":", 1)[1]), timeout=10)
+    c.request("GET", "/", headers={"Host": "evil.example"})
+    assert c.getresponse().status == 403
+    c.close()
+    c = http.client.HTTPConnection("127.0.0.1", int(base.rsplit(":", 1)[1]), timeout=10)
+    c.request("GET", "/", headers={"Host": "localhost:8600"})
+    assert c.getresponse().status == 200
+    c.close()
+
+
+def test_rejected_posts_get_a_clean_answer_every_time(base):
+    """The server must read the body before refusing, or the client can see a connection reset instead of the reply."""
+    body = b'{"prompt": "' + b"x" * 50_000 + b'"}'
+    for _ in range(25):
+        req = urllib.request.Request(base + "/api/suggest", data=body, method="POST", headers={"Content-Type": "text/plain"})
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=10)
+        assert e.value.code == 415

@@ -68,7 +68,12 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, obj) -> None:
         self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
+    def _local_host(self) -> bool:
+        return self.headers.get("Host", "").rsplit(":", 1)[0] in ("127.0.0.1", "localhost")
+
     def do_GET(self):
+        if not self._local_host():  # DNS-rebinding guard
+            return self._json(403, {"error": "Forbidden"})
         if self.path in ("/", "/index.html"):
             self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/api/examples":
@@ -80,14 +85,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            route = ROUTES.get(self.path)
-            if route is None:
-                return self._json(404, {"error": "Not found"})
+            # Read the body first, always: refusing a request with unread data can reset the connection, and the
+            # client would see a network error instead of our answer.
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_BODY:
                 raise ValueError("Request too large.")
+            raw = self.rfile.read(length)
+            if not self._local_host():
+                return self._json(403, {"error": "Forbidden"})
+            # Browsers only send application/json cross-origin after a permission check, so other web pages
+            # cannot make this server spend the API key.
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._json(415, {"error": "Content-Type must be application/json."})
+            route = ROUTES.get(self.path)
+            if route is None:
+                return self._json(404, {"error": "Not found"})
             try:
-                body = json.loads(self.rfile.read(length) or b"{}")
+                body = json.loads(raw or b"{}")
             except ValueError:
                 raise ValueError("Request body is not valid JSON.")
             if not isinstance(body, dict):
