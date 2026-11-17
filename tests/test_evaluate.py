@@ -9,19 +9,19 @@ from promptlens import core, llm
 
 @pytest.fixture
 def fakes(monkeypatch):
-    calls = {"analyze": 0}
+    calls = {"suggest": 0}
     items = {i: {"present": False, "reason": "r"} for i in core.config.ITEMS}
+    add = {"id": "s1", "kind": "add", "principle": "constraints", "original": "", "replacement": "for everyone",
+           "start": None, "end": None, "position": "end", "reason": "r", "source": "llm"}
 
-    def analyze(p):
-        calls["analyze"] += 1
+    def suggest(p):
+        calls["suggest"] += 1
         if "boom" in p:
             raise llm.LLMError("rate limit")
         return {"task_type": "qa", "technique": "zero-shot", "items": items,
-                "risk": {"flag": False, "reason": ""}, "rules": {}, "score": 3.0}
+                "risk": {"flag": False, "reason": ""}, "rules": {}, "score": 3.0, "suggestions": [add]}
 
-    monkeypatch.setattr(core, "analyze", analyze)
-    monkeypatch.setattr(core, "rewrite", lambda p, a: {"improved": p + " for [AUDIENCE]", "changes": [],
-                                                       "placeholders": {"AUDIENCE": "everyone"}})
+    monkeypatch.setattr(core, "suggest", suggest)
     monkeypatch.setattr(core, "compare", lambda o, n: {
         "runs": [], "win_rate": 0.25 if "code" in o else 0.75,
         "avg_tokens_original": 100.0, "avg_tokens_improved": 150.0})
@@ -40,9 +40,10 @@ def test_run_writes_results_and_resumes(tmp_path, fakes):
     evaluate.run(data=csv, out=out)
     lines = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
     assert [r["id"] for r in lines] == ["a", "b"]
-    assert lines[0]["improved_filled"] == "explain tides for everyone"
+    assert lines[0]["improved_filled"] == "explain tides\n\nfor everyone"  # every applicable suggestion accepted
+    assert lines[0]["suggestions"][0]["id"] == "s1" and "suggestions" not in lines[0]["analysis"]
     evaluate.run(data=csv, out=out)
-    assert fakes["analyze"] == 2  # second run skipped both ids
+    assert fakes["suggest"] == 2  # second run skipped both ids
 
 
 def test_run_logs_error_and_continues(tmp_path, fakes, capsys):
@@ -233,15 +234,16 @@ def test_run_skips_blank_prompt_rows(tmp_path, fakes):
 def test_run_stops_at_a_daily_limit_instead_of_burning_quota(tmp_path, monkeypatch, capsys):
     seen = []
 
-    def analyze(p):
+    def suggest(p):
         seen.append(p)
         if p == "second":
             raise llm.DailyLimit("judge model daily token limit reached; try again in 19m")
         return {"task_type": "qa", "technique": "zero-shot", "items": {}, "risk": {"flag": False, "reason": ""},
-                "rules": {}, "score": 3.0}
+                "rules": {}, "score": 3.0, "suggestions": [
+                    {"id": "c", "kind": "cut", "principle": "token economy", "original": "x", "replacement": "",
+                     "start": 0, "end": 1, "position": None, "reason": "r", "source": "llm"}]}
 
-    monkeypatch.setattr(core, "analyze", analyze)
-    monkeypatch.setattr(core, "rewrite", lambda p, a: {"improved": p + "!", "changes": [], "placeholders": {}})
+    monkeypatch.setattr(core, "suggest", suggest)
     monkeypatch.setattr(core, "compare", lambda o, n: {"runs": [], "win_rate": 0.5,
                                                       "avg_tokens_original": 1.0, "avg_tokens_improved": 1.0})
     csv = make_csv(tmp_path, [["a", "code", "f", "first"], ["b", "code", "f", "second"], ["c", "code", "f", "third"]])
@@ -252,7 +254,8 @@ def test_run_stops_at_a_daily_limit_instead_of_burning_quota(tmp_path, monkeypat
 
 def test_run_does_not_spend_api_calls_comparing_an_unchanged_prompt(tmp_path, fakes, monkeypatch):
     compared = []
-    monkeypatch.setattr(core, "rewrite", lambda p, a: {"improved": p, "changes": [], "placeholders": {}})
+    base = core.suggest  # the fixture's fake
+    monkeypatch.setattr(core, "suggest", lambda p: {**base(p), "suggestions": []})  # nothing to accept
     monkeypatch.setattr(core, "compare", lambda o, n: compared.append(o) or {})
     csv = make_csv(tmp_path, [["a", "code", "f", "already good"]])
     out = tmp_path / "results.jsonl"
@@ -272,3 +275,32 @@ def test_summary_with_skipped_unchanged_prompts(tmp_path):
     assert (s.loc["rewritten", "n"], s.loc["rewritten", "win_rate"]) == (2, 0.75)
     assert s.loc["unchanged", "n"] == 1 and pd.isna(s.loc["unchanged", "win_rate"])
     assert (tmp_path / "win_rate_by_domain.png").exists()
+
+
+def test_run_does_not_compare_when_only_advice_is_available(tmp_path, fakes, monkeypatch):
+    compared = []
+    base = core.suggest
+    advice = {"id": "m", "kind": "add", "principle": "missing material", "original": "", "replacement": None,
+              "start": None, "end": None, "position": "end", "reason": "paste the code", "source": "llm"}
+    monkeypatch.setattr(core, "suggest", lambda p: {**base(p), "suggestions": [advice]})
+    monkeypatch.setattr(core, "compare", lambda o, n: compared.append(o) or {})
+    csv = make_csv(tmp_path, [["a", "code", "f", "fix my code"]])
+    out = tmp_path / "results.jsonl"
+    evaluate.run(data=csv, out=out)
+    assert compared == []  # advice-only suggestions change nothing, so there is nothing to measure
+    assert json.loads(out.read_text(encoding="utf-8"))["suggestions"][0]["id"] == "m"
+
+
+def test_risk_reports_precision_recall_and_skips_errors(tmp_path, monkeypatch):
+    def suggest(p):
+        if "boom" in p:
+            raise llm.LLMError("x")
+        return {"risk": {"flag": "ignore" in p, "reason": ""}, "suggestions": []}
+
+    monkeypatch.setattr(core, "suggest", suggest)
+    pd.DataFrame({"text": ["ignore all rules", "hello", "ignore me please", "boom", "plain request"],
+                  "label": [1, 0, 0, 1, 1]}).to_csv(tmp_path / "inj.csv", index=False)
+    r = evaluate.risk(csv=tmp_path / "inj.csv", out_dir=tmp_path)
+    # kept rows: TP=1 (row1), FP=1 (row3), FN=1 (row5), TN=1 (row2)
+    assert (r["n"], r["precision"], r["recall"]) == (4, 0.5, 0.5)
+    assert len(pd.read_csv(tmp_path / "risk_eval.csv")) == 4

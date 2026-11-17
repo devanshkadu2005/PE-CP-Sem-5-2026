@@ -1,6 +1,5 @@
 """Analyze -> rewrite -> compare. Pure logic plus calls through llm.py."""
 import hashlib
-import json
 import random
 import re
 
@@ -35,10 +34,9 @@ def score(task_type: str, present: dict[str, bool]) -> float:
     return round(10 * got / total, 1)
 
 
-from promptlens.templates import ANALYZE_SYSTEM, JUDGE_SYSTEM, REWRITE_SYSTEM, SUGGEST_SYSTEM  # noqa: E402
+from promptlens.templates import JUDGE_SYSTEM, SUGGEST_SYSTEM  # noqa: E402
 
 TECHNIQUES = {"zero-shot", "few-shot", "chain-of-thought", "persona", "mixed"}
-_PLACEHOLDER = re.compile(r"\[([A-Z][A-Z0-9_]*)\]")
 
 
 def _validate_analysis(d: dict) -> None:
@@ -64,12 +62,6 @@ def _analysis_from(d: dict, prompt: str) -> dict:
     present = {i: items[i]["present"] for i in config.ITEMS}
     return {"task_type": task_type, "technique": technique, "items": items, "risk": risk,
             "rules": rule_checks(prompt), "score": score(task_type, present)}
-
-
-def analyze(prompt: str) -> dict:
-    prompt = validate_prompt(prompt)
-    d = llm.chat_json("analyzer", ANALYZE_SYSTEM, prompt, _validate_analysis)
-    return _analysis_from(d, prompt)
 
 
 def _validate_suggest(d: dict) -> None:
@@ -154,52 +146,6 @@ def apply(prompt: str, suggestions: list[dict], ids: set[str] | None = None) -> 
         if s["kind"] == "add" and s["position"] == "end":
             text = text.rstrip() + "\n\n" + s["replacement"]
     return text
-
-
-def _validate_rewrite(d: dict, original: str = "") -> None:
-    if not isinstance(d.get("improved"), str) or not d["improved"].strip():
-        raise ValueError("missing improved prompt")
-    changes = d.get("changes")
-    if not isinstance(changes, list) or not all(isinstance(c, dict) and "change" in c and "reason" in c for c in changes):
-        raise ValueError("bad changes list")
-    placeholders = d.get("placeholders")
-    if not isinstance(placeholders, dict):
-        raise ValueError("bad placeholders")
-    for name, default in placeholders.items():
-        # a name fill_placeholders cannot match would reach the target model as literal "[Name]"
-        if not _PLACEHOLDER.fullmatch(f"[{name}]"):
-            raise ValueError(f"placeholder name {name!r} must be UPPER_SNAKE_CASE")
-        if not isinstance(default, str) or not default.strip():
-            raise ValueError(f"placeholder [{name}] needs a non-empty text default")
-        if default.strip() in (name, f"[{name}]"):
-            raise ValueError(f"placeholder [{name}] default must be real text, not the placeholder itself")
-    own = set(_PLACEHOLDER.findall(original))  # bracket tokens the user wrote (e.g. an anonymized [NAME])
-    for name in _PLACEHOLDER.findall(d["improved"]):
-        if name not in placeholders and name not in own:
-            raise ValueError(f"placeholder [{name}] has no default")
-
-
-def rewrite(prompt: str, analysis: dict) -> dict:
-    prompt = validate_prompt(prompt)
-    weights = config.WEIGHTS.get(analysis["task_type"], config.WEIGHTS["other"])
-    if not any(weights[i] > 0 and not analysis["items"][i]["present"] for i in config.ITEMS):
-        return {"improved": prompt, "changes": [], "placeholders": {}}  # nothing worth fixing: never reword a good prompt
-    payload = {
-        "prompt": prompt,
-        "analysis": {"task_type": analysis["task_type"], "items": analysis["items"],
-                     "weights": config.WEIGHTS.get(analysis["task_type"], config.WEIGHTS["other"])},
-    }
-    d = llm.chat_json("analyzer", REWRITE_SYSTEM, json.dumps(payload, ensure_ascii=False),
-                      lambda d: _validate_rewrite(d, prompt))
-    return {"improved": d["improved"], "changes": d["changes"],
-            "placeholders": {str(k): str(v) for k, v in d["placeholders"].items()}}
-
-
-def fill_placeholders(text: str, values: dict[str, str], defaults: dict[str, str]) -> str:
-    def repl(m: re.Match) -> str:
-        name = m.group(1)
-        return (values.get(name) or "").strip() or defaults.get(name, m.group(0))
-    return _PLACEHOLDER.sub(repl, text)
 
 
 def _validate_verdict(d: dict) -> None:

@@ -31,10 +31,6 @@ def test_score_uses_task_type_weights():
 ALL_ITEMS = ["role", "context", "task", "constraints", "output_format", "examples"]
 
 
-def _analysis(task_present=True, task_type="qa"):
-    items = {i: {"present": i == "task" and task_present, "reason": "r"} for i in ALL_ITEMS}
-    return {"task_type": task_type, "technique": "zero-shot", "items": items,
-            "risk": {"flag": False, "reason": ""}}
 
 
 def _fake_json(reply):
@@ -43,53 +39,6 @@ def _fake_json(reply):
             validate(reply)
         return reply
     return fake
-
-
-def test_fill_placeholders_uses_default_when_blank():
-    out = core.fill_placeholders("Explain X to [AUDIENCE] in [LENGTH].",
-                                 {"AUDIENCE": "  ", "LENGTH": "100 words"},
-                                 {"AUDIENCE": "a general audience", "LENGTH": "a short answer"})
-    assert out == "Explain X to a general audience in 100 words."
-
-
-def test_analyze_validates_and_scores(monkeypatch):
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(_analysis()))
-    a = core.analyze("what is the capital of France")
-    assert a["score"] == 6.0 and a["rules"]["word_count"] == 6
-
-
-def test_analyze_validator_rejects_missing_item(monkeypatch):
-    bad = {"task_type": "qa", "technique": "zero-shot", "items": {}, "risk": {"flag": False, "reason": ""}}
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
-    with pytest.raises(ValueError):
-        core.analyze("hello")
-
-
-def test_analyze_unknown_task_type_becomes_other(monkeypatch):
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(_analysis(task_type="poetry")))
-    assert core.analyze("hello there")["task_type"] == "other"
-
-
-def test_analyze_empty_prompt_makes_no_api_call(monkeypatch):
-    def boom(*a, **k):
-        raise AssertionError("API must not be called")
-    monkeypatch.setattr(core.llm, "chat_json", boom)
-    with pytest.raises(ValueError):
-        core.analyze("   ")
-
-
-def test_rewrite_rejects_placeholder_without_default(monkeypatch):
-    bad = {"improved": "Write for [AUDIENCE].", "changes": [{"change": "c", "reason": "r"}], "placeholders": {}}
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
-    with pytest.raises(ValueError):
-        core.rewrite("write", _analysis())
-
-
-def test_rewrite_returns_model_json(monkeypatch):
-    good = {"improved": "Write for [AUDIENCE].", "changes": [{"change": "c", "reason": "r"}],
-            "placeholders": {"AUDIENCE": "a general audience"}}
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(good))
-    assert core.rewrite("write", _analysis())["placeholders"] == {"AUDIENCE": "a general audience"}
 
 
 import random
@@ -123,14 +72,6 @@ def test_compare_default_order_is_stable_across_calls(monkeypatch):
     assert [x["improved_first"] for x in a["runs"]] == [x["improved_first"] for x in b["runs"]]
 
 
-def test_analyze_rejects_items_that_are_not_an_object(monkeypatch):
-    bad = _analysis()
-    bad["items"] = ["role", "task"]
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
-    with pytest.raises(ValueError):
-        core.analyze("hello")
-
-
 class FirstRng:
     def random(self):
         return 0.0  # improved goes first
@@ -139,22 +80,6 @@ class FirstRng:
 class SecondRng:
     def random(self):
         return 0.9  # original goes first
-
-
-def test_rewrite_rejects_placeholder_name_the_filler_cannot_match(monkeypatch):
-    bad = {"improved": "Explain tides to [Audience].", "changes": [],
-           "placeholders": {"Audience": "a general audience"}}
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
-    with pytest.raises(ValueError):
-        core.rewrite("write", _analysis())
-
-
-@pytest.mark.parametrize("default", [None, "", "   ", 5])
-def test_rewrite_rejects_missing_or_non_text_default(monkeypatch, default):
-    bad = {"improved": "Write for [AUDIENCE].", "changes": [], "placeholders": {"AUDIENCE": default}}
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
-    with pytest.raises(ValueError):
-        core.rewrite("write", _analysis())
 
 
 def test_validate_prompt_normalizes_windows_line_endings():
@@ -189,39 +114,6 @@ def test_compare_default_order_is_the_same_in_every_process(monkeypatch):
     monkeypatch.setattr(core.llm, "chat_json", _fake_json({"winner": "1", "reason": "r"}))
     r = core.compare("fix my code", "better prompt", runs=3)
     assert [x["improved_first"] for x in r["runs"]] == [False, False, True]  # fixed by sha256 seed, not hash()
-
-
-def test_rewrite_keeps_square_bracket_tokens_the_user_wrote(monkeypatch):
-    good = {"improved": "Polish this resume for [NAME].", "changes": [{"change": "c", "reason": "r"}], "placeholders": {}}
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(good))
-    assert core.rewrite("make my resume better for [NAME]", _analysis())["improved"] == "Polish this resume for [NAME]."
-
-
-def test_rewrite_rejects_a_default_that_is_just_the_placeholder_itself(monkeypatch):
-    bad = {"improved": "Fix [CODE_SNIPPET].", "changes": [], "placeholders": {"CODE_SNIPPET": "[CODE_SNIPPET]"}}
-    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
-    with pytest.raises(ValueError):
-        core.rewrite("fix my code", _analysis())
-
-
-def test_rewrite_returns_prompt_unchanged_when_nothing_weighted_is_missing(monkeypatch):
-    def boom(*a, **k):
-        raise AssertionError("no LLM call expected")
-
-    monkeypatch.setattr(core.llm, "chat_json", boom)
-    everything = _analysis()
-    everything["items"] = {i: {"present": True, "reason": "r"} for i in ALL_ITEMS}
-    assert core.rewrite("  a perfect prompt ", everything) == {"improved": "a perfect prompt", "changes": [], "placeholders": {}}
-
-
-def test_rewrite_ignores_absent_items_that_have_zero_weight(monkeypatch):
-    def boom(*a, **k):
-        raise AssertionError("no LLM call expected")
-
-    monkeypatch.setattr(core.llm, "chat_json", boom)
-    qa = _analysis(task_type="qa")  # qa: role, output_format, examples have weight 0
-    qa["items"] = {i: {"present": i in ("context", "task", "constraints"), "reason": "r"} for i in ALL_ITEMS}
-    assert core.rewrite("what is the capital of France", qa)["changes"] == []
 
 
 # ---- suggest() ----

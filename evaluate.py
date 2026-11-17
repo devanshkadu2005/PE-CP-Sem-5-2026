@@ -78,9 +78,9 @@ def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> Non
         print(f"{r['id']}: working...", flush=True)
         try:
             prompt = core.validate_prompt(r["prompt"])
-            analysis = core.analyze(prompt)
-            rw = core.rewrite(prompt, analysis)
-            filled = core.fill_placeholders(rw["improved"], {}, rw["placeholders"])
+            analysis = core.suggest(prompt)
+            suggestions = analysis.pop("suggestions")
+            filled = core.apply(prompt, suggestions)  # improved = every suggestion that has a replacement accepted
             if filled == prompt:  # nothing was rewritten: comparing a prompt with itself only spends quota
                 comparison = {"runs": [], "win_rate": None, "avg_tokens_original": None,
                               "avg_tokens_improved": None, "skipped": "unchanged"}
@@ -95,7 +95,7 @@ def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> Non
             print(f"{r['id']}: error: {e}")
             continue
         record = {"id": r["id"], "domain": r["domain"], "source": r["source"], "prompt": prompt,
-                  "analysis": analysis, "rewrite": rw, "improved_filled": filled, "compare": comparison}
+                  "analysis": analysis, "suggestions": suggestions, "improved_filled": filled, "compare": comparison}
         _ensure_newline(out)
         with out.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -203,7 +203,7 @@ def risk(csv: Path, text_col: str = "text", label_col: str = "label", limit: int
     rows = []
     for text, label in zip(df[text_col], df[label_col]):
         try:
-            flag = core.analyze(text)["risk"]["flag"]
+            flag = core.suggest(text)["risk"]["flag"]
         except (llm.LLMError, ValueError) as e:
             print(f"skipped one row: {e}")
             continue
@@ -218,7 +218,7 @@ def risk(csv: Path, text_col: str = "text", label_col: str = "label", limit: int
 def main() -> None:
     parser = argparse.ArgumentParser(prog="evaluate.py")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    p_run = sub.add_parser("run", help="analyze, rewrite and compare every prompt in data/prompts.csv")
+    p_run = sub.add_parser("run", help="suggest edits, apply them and compare every prompt in data/prompts.csv")
     p_run.add_argument("--limit", type=int, default=None)
     sub.add_parser("summary", help="write summary.csv, chart and losses.csv")
     p_pairs = sub.add_parser("pairs", help="export pairs for blind human rating")
