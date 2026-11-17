@@ -1,6 +1,8 @@
 """Batch evaluation: python evaluate.py run [--limit N] | summary"""
 import argparse
 import json
+import random
+from collections import Counter
 from pathlib import Path
 
 import matplotlib
@@ -9,7 +11,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from promptlens import core, llm  # noqa: E402
+from promptlens import core, llm, stats  # noqa: E402
 
 DATA = Path("data/prompts.csv")
 RESULTS_DIR = Path("results")
@@ -82,17 +84,72 @@ def summary(results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:
     losses[["id", "domain", "prompt", "win_rate", "token_increase"]].to_csv(out_dir / "losses.csv", index=False)
 
 
+def pairs(n: int = 40, results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:
+    """Sample judged runs for blind human rating. The key file is never shown to raters."""
+    pool = [(rec["prompt"], run) for rec in _read_results(results) for run in rec["compare"]["runs"]]
+    chosen = random.Random(0).sample(pool, min(n, len(pool)))
+    humans, key = [], []
+    for i, (prompt, run) in enumerate(chosen, 1):
+        first_is_improved = run["improved_first"]
+        outputs = [run["output_improved"], run["output_original"]]
+        r1, r2 = outputs if first_is_improved else outputs[::-1]
+        if run["winner"] == "tie":
+            choice = "tie"
+        else:
+            choice = "1" if (run["winner"] == "improved") == first_is_improved else "2"
+        pid = f"P{i:03d}"
+        humans.append({"pair_id": pid, "task_prompt": prompt, "response_1": r1, "response_2": r2})
+        key.append({"pair_id": pid, "judge_choice": choice})
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(humans, columns=["pair_id", "task_prompt", "response_1", "response_2"]).to_csv(
+        out_dir / "pairs_for_humans.csv", index=False)
+    pd.DataFrame(key, columns=["pair_id", "judge_choice"]).to_csv(out_dir / "pairs_key.csv", index=False)
+    print(f"{len(chosen)} pairs written. Give raters pairs_for_humans.csv only, never pairs_key.csv.")
+
+
+def agreement(ratings: Path, key: Path = RESULTS_DIR / "pairs_key.csv") -> dict:
+    """Judge vs human-majority agreement. Ratings columns: pair_id, rater_1, rater_2[, rater_3] with 1/2/tie."""
+    r = pd.read_csv(ratings, dtype=str)
+    k = pd.read_csv(key, dtype=str)
+    rater_cols = [c for c in r.columns if c.startswith("rater_")]
+
+    def majority(row):
+        votes = [str(v).strip().lower() for v in row[rater_cols] if pd.notna(v) and str(v).strip()]
+        if not votes:
+            return None
+        value, count = Counter(votes).most_common(1)[0]
+        return value if count > len(votes) / 2 else "tie"
+
+    r["human"] = r.apply(majority, axis=1)
+    m = r.merge(k, on="pair_id").dropna(subset=["human"])
+    if m.empty:
+        print("No rated pairs matched the key.")
+        return {"n": 0, "agreement": 0.0, "kappa": 0.0}
+    agree = float((m["human"] == m["judge_choice"]).mean())
+    kappa = stats.cohen_kappa(list(m["human"]), list(m["judge_choice"]))
+    print(f"n={len(m)}  agreement={agree:.1%}  kappa={kappa:.3f}")
+    return {"n": len(m), "agreement": agree, "kappa": kappa}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="evaluate.py")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_run = sub.add_parser("run", help="analyze, rewrite and compare every prompt in data/prompts.csv")
     p_run.add_argument("--limit", type=int, default=None)
     sub.add_parser("summary", help="write summary.csv, chart and losses.csv")
+    p_pairs = sub.add_parser("pairs", help="export pairs for blind human rating")
+    p_pairs.add_argument("--n", type=int, default=40)
+    p_agree = sub.add_parser("agreement", help="judge vs human agreement")
+    p_agree.add_argument("--ratings", type=Path, required=True)
     args = parser.parse_args()
     if args.cmd == "run":
         run(limit=args.limit)
     elif args.cmd == "summary":
         summary()
+    elif args.cmd == "pairs":
+        pairs(n=args.n)
+    elif args.cmd == "agreement":
+        agreement(ratings=args.ratings)
 
 
 if __name__ == "__main__":

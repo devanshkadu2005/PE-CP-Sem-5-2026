@@ -76,3 +76,42 @@ def test_summary_writes_csv_chart_and_losses(tmp_path, fakes):
 def test_summary_with_no_results_does_not_crash(tmp_path, capsys):
     evaluate.summary(results=tmp_path / "missing.jsonl", out_dir=tmp_path)
     assert "no results" in capsys.readouterr().out.lower()
+
+
+def _run(winner, improved_first, n):
+    return {"winner": winner, "improved_first": improved_first, "reason": "r",
+            "output_original": f"O{n}", "output_improved": f"I{n}", "tokens_original": 1, "tokens_improved": 2}
+
+
+def test_pairs_hides_judge_choice_and_matches_order(tmp_path):
+    record = {"id": "a", "prompt": "explain tides", "compare": {"runs": [
+        _run("improved", True, 1), _run("original", True, 2), _run("tie", False, 3)]}}
+    results = tmp_path / "results.jsonl"
+    results.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    evaluate.pairs(n=10, results=results, out_dir=tmp_path)
+    humans = pd.read_csv(tmp_path / "pairs_for_humans.csv")
+    key = pd.read_csv(tmp_path / "pairs_key.csv", dtype=str)
+    assert list(humans.columns) == ["pair_id", "task_prompt", "response_1", "response_2"]
+    merged = humans.merge(key, on="pair_id")
+    got = {(r.response_1, r.response_2, r.judge_choice) for r in merged.itertuples()}
+    assert got == {("I1", "O1", "1"), ("I2", "O2", "2"), ("O3", "I3", "tie")}
+
+
+def test_pairs_caps_at_n(tmp_path):
+    record = {"id": "a", "prompt": "p", "compare": {"runs": [_run("tie", True, i) for i in range(5)]}}
+    results = tmp_path / "results.jsonl"
+    results.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    evaluate.pairs(n=3, results=results, out_dir=tmp_path)
+    assert len(pd.read_csv(tmp_path / "pairs_for_humans.csv")) == 3
+
+
+def test_agreement_uses_majority_and_kappa(tmp_path):
+    pd.DataFrame({"pair_id": ["P1", "P2", "P3", "P4"], "judge_choice": ["1", "2", "tie", "1"]}).to_csv(
+        tmp_path / "pairs_key.csv", index=False)
+    pd.DataFrame({"pair_id": ["P1", "P2", "P3", "P4"],
+                  "rater_1": ["1", "2", "1", "2"],
+                  "rater_2": ["1", "2", "tie", "2"],
+                  "rater_3": ["1", "1", "2", "2"]}).to_csv(tmp_path / "ratings.csv", index=False)
+    r = evaluate.agreement(ratings=tmp_path / "ratings.csv", key=tmp_path / "pairs_key.csv")
+    assert r["n"] == 4 and r["agreement"] == 0.75
+    assert r["kappa"] == pytest.approx(0.6364, abs=1e-3)

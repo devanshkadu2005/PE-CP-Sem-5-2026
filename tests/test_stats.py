@@ -7,3 +7,15 @@ def test_win_rate_counts_ties_half():
 
 def test_win_rate_empty():
     assert stats.win_rate([]) == 0.0
+
+
+def test_cohen_kappa_perfect():
+    assert stats.cohen_kappa(["1", "2", "1", "2"], ["1", "2", "1", "2"]) == 1.0
+
+
+def test_cohen_kappa_chance():
+    assert stats.cohen_kappa(["1", "1", "2", "2"], ["1", "2", "1", "2"]) == 0.0
+
+
+def test_cohen_kappa_all_same_label_is_one():
+    assert stats.cohen_kappa(["1", "1"], ["1", "1"]) == 1.0
