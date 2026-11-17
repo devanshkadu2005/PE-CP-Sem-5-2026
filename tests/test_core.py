@@ -90,3 +90,34 @@ def test_rewrite_returns_model_json(monkeypatch):
             "placeholders": {"AUDIENCE": "a general audience"}}
     monkeypatch.setattr(core.llm, "chat_json", _fake_json(good))
     assert core.rewrite("write", _analysis())["placeholders"] == {"AUDIENCE": "a general audience"}
+
+
+import random
+
+
+def _fake_chat(role, s, u, run=0, json_mode=False):
+    return {"text": "out:" + u, "tokens": len(u)}
+
+
+def test_compare_maps_judge_position_back(monkeypatch):
+    monkeypatch.setattr(core.llm, "chat", _fake_chat)
+    monkeypatch.setattr(core.llm, "chat_json", lambda role, s, u, validate=None: {"winner": "1", "reason": "first"})
+    r = core.compare("short", "much longer prompt", runs=3, rng=random.Random(0))
+    for run in r["runs"]:
+        assert run["winner"] == ("improved" if run["improved_first"] else "original")
+    assert r["avg_tokens_original"] == 5 and r["avg_tokens_improved"] == 18
+
+
+def test_compare_tie_counts_half(monkeypatch):
+    monkeypatch.setattr(core.llm, "chat", _fake_chat)
+    monkeypatch.setattr(core.llm, "chat_json", lambda role, s, u, validate=None: {"winner": "tie", "reason": "same"})
+    r = core.compare("a", "b", runs=2, rng=random.Random(1))
+    assert [x["winner"] for x in r["runs"]] == ["tie", "tie"] and r["win_rate"] == 0.5
+
+
+def test_compare_default_order_is_stable_across_calls(monkeypatch):
+    monkeypatch.setattr(core.llm, "chat", _fake_chat)
+    monkeypatch.setattr(core.llm, "chat_json", lambda role, s, u, validate=None: {"winner": "1", "reason": "x"})
+    a = core.compare("same original", "improved", runs=3)
+    b = core.compare("same original", "improved", runs=3)
+    assert [x["improved_first"] for x in a["runs"]] == [x["improved_first"] for x in b["runs"]]

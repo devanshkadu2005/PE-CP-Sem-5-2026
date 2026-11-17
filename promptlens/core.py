@@ -1,8 +1,10 @@
 """Analyze -> rewrite -> compare. Pure logic plus calls through llm.py."""
+import hashlib
 import json
+import random
 import re
 
-from promptlens import config, llm  # noqa: F401  (llm is used from Task 3 on)
+from promptlens import config, llm, stats
 
 
 def validate_prompt(prompt: str) -> str:
@@ -31,7 +33,7 @@ def score(task_type: str, present: dict[str, bool]) -> float:
     return round(10 * got / total, 1)
 
 
-from promptlens.templates import ANALYZE_SYSTEM, REWRITE_SYSTEM  # noqa: E402
+from promptlens.templates import ANALYZE_SYSTEM, JUDGE_SYSTEM, REWRITE_SYSTEM  # noqa: E402
 
 TECHNIQUES = {"zero-shot", "few-shot", "chain-of-thought", "persona", "mixed"}
 _PLACEHOLDER = re.compile(r"\[([A-Z][A-Z0-9_]*)\]")
@@ -93,3 +95,34 @@ def fill_placeholders(text: str, values: dict[str, str], defaults: dict[str, str
         name = m.group(1)
         return (values.get(name) or "").strip() or defaults.get(name, m.group(0))
     return _PLACEHOLDER.sub(repl, text)
+
+
+def _validate_verdict(d: dict) -> None:
+    if d.get("winner") not in {"1", "2", "tie"}:
+        raise ValueError("winner must be '1', '2' or 'tie'")
+    d["reason"] = str(d.get("reason", ""))
+
+
+def compare(original: str, improved: str, runs: int = config.RUNS, rng: random.Random | None = None) -> dict:
+    # Stable default seed (not built-in hash(), which changes per process) so reruns hit the cache.
+    rng = rng or random.Random(int(hashlib.sha256(original.encode()).hexdigest(), 16) % 2**32)
+    results = []
+    for i in range(runs):
+        out_o = llm.chat("target", "", original, run=i)
+        out_i = llm.chat("target", "", improved, run=i)
+        improved_first = rng.random() < 0.5
+        first, second = (out_i, out_o) if improved_first else (out_o, out_i)
+        user = "\n\n".join([f"ORIGINAL PROMPT:\n{original}", f"RESPONSE 1:\n{first['text']}", f"RESPONSE 2:\n{second['text']}"])
+        verdict = llm.chat_json("judge", JUDGE_SYSTEM, user, _validate_verdict)
+        if verdict["winner"] == "tie":
+            winner = "tie"
+        else:
+            winner = "improved" if (verdict["winner"] == "1") == improved_first else "original"
+        results.append({"winner": winner, "improved_first": improved_first, "reason": verdict["reason"],
+                        "output_original": out_o["text"], "output_improved": out_i["text"],
+                        "tokens_original": out_o["tokens"], "tokens_improved": out_i["tokens"]})
+    n = len(results) or 1
+    return {"runs": results,
+            "win_rate": stats.win_rate([r["winner"] for r in results]),
+            "avg_tokens_original": sum(r["tokens_original"] for r in results) / n,
+            "avg_tokens_improved": sum(r["tokens_improved"] for r in results) / n}
