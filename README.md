@@ -1,36 +1,66 @@
 # PromptLens
 
-A Grammarly-style editor for prompts (DS3202 Prompt Engineering course project).
-
-Type a prompt. When you pause, PromptLens underlines what can be better:
-red = fix, grey strikethrough = cut, blue = replace. Hover a mark for the suggestion and the prompt-engineering
-principle behind it, then **Accept** or **Dismiss**. Missing things (a role, an output format, your code or data)
-appear as green "add" cards in the side panel. **Test my edits** runs your starting prompt and your edited prompt
-through the same AI 5 times and a different AI judges each pair blind, so you see whether your edits helped.
+A **prompt linter and editor** (DS3202 Prompt Engineering course project). Paste or type a prompt; PromptLens
+parses it, runs named rules over it, marks what can be better, explains its score, and can rebuild the prompt with
+standard prompt-engineering techniques. **The analysis, the rules, the rewrites and the checks are our own code.**
+The only AI is a small model on this laptop that answers prompts so our code can check the answers.
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env        # then put your GROQ_API_KEY in .env
-python server.py            # the editor: http://127.0.0.1:8600
+ollama pull qwen2.5:1.5b      # one-time, ~1 GB: the small local model used by "Test my edits"
+python server.py              # open http://127.0.0.1:8600
 ```
+Everything runs offline. No API key, no internet.
 
-**Demo mode (offline):** tick the switch in the header to answer only from the saved cache (no internet, no key).
-Pick an example prompt that was already analyzed. `cache/` and `results/` are git-ignored: copy both folders to the
-demo laptop, next to `server.py`, and start the server from the project folder.
+## What our code does
+
+| Module | Job |
+|---|---|
+| `promptlens/lint.py` | **Parser** (sentences, role / task / constraint / format / example labels, pasted data), task-type classifier, **18 rules**, injection check, **explainable score** |
+| `promptlens/techniques.py` | **Restructurer** (Role, Context, Task, Constraints, Output format, Examples, Input) and technique buttons: role, few-shot, step-by-step, output format, self-check, fence pasted text, number the tasks |
+| `promptlens/compliance.py` | Reads the limits and formats a prompt asks for ("under 50 words", "3 bullets", "JSON", "a table") and **checks whether an answer obeyed them** |
+| `promptlens/local.py` | Asks the small local model to answer a prompt. It never analyzes, scores or rewrites anything |
+| `server.py`, `static/editor.html` | The editor: marks in the text, hover cards, Accept / Dismiss, side panel, "Why this score?", token counts |
+
+## The rules
+
+Every suggestion names its rule and the prompt-engineering principle it applies.
+
+| Rule | Principle | What it catches / does |
+|---|---|---|
+| R01 | token economy | hedges ("i think", "maybe"): cut |
+| R02 | token economy | urgency and pleasantries ("please do it fast", "asap", "thanks"): cut |
+| R03 | ambiguity | vague goals ("make it better", "fix it", "tell me about") |
+| R04 | ambiguity | vague words ("some", "stuff", "good") |
+| R05 | constraints | negative instructions ("dont use big words" becomes "use simple words") |
+| R06 | task clarity | several tasks in one sentence (use "Number the tasks") |
+| R07 | missing material | "this code", "the dataset" with nothing attached |
+| R08 | role | no role; adds one chosen from the task type and domain |
+| R09 | output format | no output format; adds one |
+| R10 | constraints | open-ended writing with no length or audience |
+| R11 | ambiguity | contradictions ("brief" and "thorough", "100 words" and "500 words") |
+| R12 | structure | ALL-CAPS shouting (acronyms are kept) |
+| R13 | token economy | repeated sentences |
+| R14 | safety | prompt-injection phrases ("ignore all previous instructions") |
+| R15 | structure | long pasted text with no delimiters: fence it with triple quotes |
+| R16 | task clarity | prompt too short to be specific |
+| R17 | examples | classify / convert / extract tasks with no worked example |
+| R18 | chain of thought | diagnosis and comparison tasks: ask for step-by-step reasoning |
+
+**Score** = checklist (role, context, task, constraints, output format, examples, weighted by task type) minus a named
+penalty per finding. "Why this score?" lists every term. Token counts are an estimate (about 4 characters per token).
 
 ## Evidence for the report
 
 ```bash
-python evaluate.py run                    # data/prompts.csv: suggest edits, accept them all, compare (resumable, cached)
-python evaluate.py summary                # summary.csv (rewritten vs unchanged), chart, losses.csv
-python evaluate.py pairs                  # export pairs for blind human rating, then:
-python evaluate.py agreement --ratings results/ratings.csv
-python evaluate.py risk --csv labelled.csv   # prompt-injection flag precision/recall on a public dataset
-pytest                                    # tests never call the real API
+python evaluate.py lint               # no model needed: scores before/after, rule frequencies, Good-vs-Bad check
+python evaluate.py offline-test       # small local model answers original vs edited; our code checks the answers
+python evaluate.py offline-summary    # compliance numbers from that run
+pytest                                # tests never call the model
 ```
+Outputs go to `results/`. `data/prompts.csv` holds the team's prompts (`Domain, Quality, Prompt_Text`);
+`Quality` is the team's own Good/Bad label, used only to check that the score agrees with human judgement.
 
-Free-tier note: Groq allows about 200,000 tokens per day per model. `evaluate.py run` stops cleanly at the limit;
-run the same command again after it resets and it continues. Model names live in `promptlens/config.py`; keep the
-analyzer and the judge in different model families.
-
-Design: `docs/superpowers/specs/2026-11-18-promptlens-editor-design.md`.
+**Limits worth saying out loud:** the rules are heuristics, not understanding; the compliance check only measures
+limits and formats that can be counted; a 1.5B model is a weak answerer, which is why the test reports how often
+answers obey instructions, not how "good" they are.
