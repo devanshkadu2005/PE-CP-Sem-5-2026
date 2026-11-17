@@ -31,3 +31,9 @@ WEIGHTS = {
 
 VAGUE_WORDS = {"something", "stuff", "good", "nice", "etc", "things", "some", "better"}
 FORMAT_HINTS = {"list", "table", "json", "bullet", "bullets", "words", "paragraph", "steps", "format"}
+
+# The only tags a suggestion may carry: every edit the editor offers is named after a prompt-engineering principle.
+PRINCIPLES = ["role", "context", "task clarity", "constraints", "output format", "examples", "ambiguity",
+              "token economy", "chain of thought", "missing material"]
+KINDS = ["fix", "cut", "replace", "add"]
+MAX_SUGGESTIONS = 8

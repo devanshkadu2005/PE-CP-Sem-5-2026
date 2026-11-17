@@ -35,7 +35,7 @@ def score(task_type: str, present: dict[str, bool]) -> float:
     return round(10 * got / total, 1)
 
 
-from promptlens.templates import ANALYZE_SYSTEM, JUDGE_SYSTEM, REWRITE_SYSTEM  # noqa: E402
+from promptlens.templates import ANALYZE_SYSTEM, JUDGE_SYSTEM, REWRITE_SYSTEM, SUGGEST_SYSTEM  # noqa: E402
 
 TECHNIQUES = {"zero-shot", "few-shot", "chain-of-thought", "persona", "mixed"}
 _PLACEHOLDER = re.compile(r"\[([A-Z][A-Z0-9_]*)\]")
@@ -56,9 +56,7 @@ def _validate_analysis(d: dict) -> None:
         raise ValueError("bad risk entry")
 
 
-def analyze(prompt: str) -> dict:
-    prompt = validate_prompt(prompt)
-    d = llm.chat_json("analyzer", ANALYZE_SYSTEM, prompt, _validate_analysis)
+def _analysis_from(d: dict, prompt: str) -> dict:
     task_type = d["task_type"] if d["task_type"] in config.TASK_TYPES else "other"
     technique = d["technique"] if d["technique"] in TECHNIQUES else "mixed"
     items = {i: {"present": d["items"][i]["present"], "reason": d["items"][i]["reason"]} for i in config.ITEMS}
@@ -66,6 +64,73 @@ def analyze(prompt: str) -> dict:
     present = {i: items[i]["present"] for i in config.ITEMS}
     return {"task_type": task_type, "technique": technique, "items": items, "risk": risk,
             "rules": rule_checks(prompt), "score": score(task_type, present)}
+
+
+def analyze(prompt: str) -> dict:
+    prompt = validate_prompt(prompt)
+    d = llm.chat_json("analyzer", ANALYZE_SYSTEM, prompt, _validate_analysis)
+    return _analysis_from(d, prompt)
+
+
+def _validate_suggest(d: dict) -> None:
+    _validate_analysis(d)
+    if not isinstance(d.get("suggestions"), list):
+        raise ValueError("suggestions must be a list")
+
+
+def _suggestion(kind, principle, original, replacement, position, reason, start, end, source) -> dict:
+    key = f"{kind}|{original}|{replacement}|{position}"
+    return {"id": hashlib.sha1(key.encode()).hexdigest()[:10], "kind": kind, "principle": principle,
+            "original": original, "replacement": replacement, "start": start, "end": end,
+            "position": position, "reason": reason, "source": source}
+
+
+def _locate(prompt: str, raw: list) -> list[dict]:
+    """Turn the model's quoted suggestions into positioned ones. Models are bad at character offsets, so we find
+    the quoted words ourselves; a quote that is not in the prompt verbatim drops that suggestion."""
+    out, cursor = [], {}
+    for r in raw:
+        if not isinstance(r, dict):
+            continue
+        kind, principle = r.get("kind"), r.get("principle")
+        original, replacement, position = r.get("original") or "", r.get("replacement"), r.get("position")
+        reason = str(r.get("reason", ""))
+        if kind not in config.KINDS or principle not in config.PRINCIPLES:
+            continue
+        if replacement is not None and not isinstance(replacement, str):
+            continue
+        if kind == "add":
+            if position not in ("start", "end"):
+                continue
+            out.append(_suggestion(kind, principle, "", replacement, position, reason, None, None, "llm"))
+            continue
+        if kind == "cut" or (kind == "replace" and replacement == ""):
+            kind, replacement = "cut", ""  # replacing words with nothing is a cut
+        if not isinstance(original, str) or not original.strip():
+            continue
+        if kind in ("replace", "fix") and replacement is not None and replacement == original:
+            continue
+        i = prompt.find(original, cursor.get(original, 0))  # repeated words map to successive occurrences
+        if i < 0:
+            continue
+        cursor[original] = i + len(original)
+        out.append(_suggestion(kind, principle, original, replacement, None, reason, i, i + len(original), "llm"))
+    return out
+
+
+def suggest(prompt: str) -> dict:
+    prompt = validate_prompt(prompt)
+    d = llm.chat_json("analyzer", SUGGEST_SYSTEM, prompt, _validate_suggest)
+    result = _analysis_from(d, prompt)
+    found = _locate(prompt, d["suggestions"])
+    vague = "|".join(re.escape(w) for w in sorted(config.VAGUE_WORDS, key=len, reverse=True))
+    for m in re.finditer(rf"\b({vague})\b", prompt, re.IGNORECASE):
+        if any(s["start"] is not None and s["start"] < m.end() and m.start() < s["end"] for s in found):
+            continue  # the model already has an opinion about these words
+        found.append(_suggestion("fix", "ambiguity", m.group(0), None, None,
+                                 f"Vague word: say exactly what you mean by '{m.group(0)}'.", m.start(), m.end(), "rule"))
+    result["suggestions"] = found[:config.MAX_SUGGESTIONS]
+    return result
 
 
 def _validate_rewrite(d: dict, original: str = "") -> None:
