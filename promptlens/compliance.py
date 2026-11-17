@@ -36,11 +36,22 @@ def constraints_of(prompt: str) -> list[dict]:
         if unit in ("word", "character", "line", "paragraph") and not re.search(r"(?:exactly|about|around)", m.group(0), re.I) and unit != "word":
             continue  # '3 lines of poetry' is fine but only words / bullets / sentences / steps are checked as exact
         found.append({"kind": "about" if unit == "word" else "exact", "unit": unit, "value": int(m.group(1)), "text": m.group(0)})
+    counted_bullets = any(f["unit"] == "bullet" for f in found)
     for name, pattern in FORMAT_CHECKS.items():
         m = pattern.search(prompt)
-        if m:
+        if m and not (name == "bullets" and counted_bullets):  # "exactly 3 bullet points" is one demand, not two
+
             found.append({"kind": "format", "unit": name, "value": None, "text": m.group(0)})
     return found
+
+
+def _numbered_run(text: str) -> int:
+    """Length of the sequence 1., 2., 3. ... found anywhere in the text (a stray '3.' alone does not count)."""
+    n = 0
+    for m in re.findall(r"(?:^|\s)(\d{1,2})[.)]\s", text):
+        if int(m) == n + 1:
+            n += 1
+    return n
 
 
 def count(unit: str, text: str) -> int:
@@ -56,7 +67,8 @@ def count(unit: str, text: str) -> int:
     if unit == "line":
         return len([ln for ln in text.splitlines() if ln.strip()])
     if unit == "bullet":
-        return len(re.findall(r"^\s*(?:[-*•]|\d+[.)])\s+", text, re.M))
+        # "-"/"*" line markers, inline bullet characters, and numbered items 1,2,3... (even on one line)
+        return len(re.findall(r"^\s*[-*]\s+", text, re.M)) + text.count("•") + _numbered_run(text)
     if unit == "step":
         return len(re.findall(r"^\s*(?:\d+[.)]|step\s*\d+)", text, re.M | re.I))
     return 0

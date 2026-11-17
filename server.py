@@ -1,16 +1,18 @@
 """Local server for the PromptLens editor: python server.py  ->  http://127.0.0.1:8600
 
-Standard library only. Serves static/index.html and a small JSON API over promptlens.core."""
+Standard library only. Serves static/editor.html and a small JSON API over our own code (promptlens.lint,
+promptlens.techniques, promptlens.compliance). The only model involved is a small one running on this computer."""
 import argparse
+import csv
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from promptlens import config, core, llm
+from promptlens import config, core, lint, local, techniques
 
 ROOT = Path(__file__).resolve().parent
-INDEX = ROOT / "static" / "index.html"
-RESULTS = ROOT / "results" / "results.jsonl"
+INDEX = ROOT / "static" / "editor.html"
+EXAMPLES = ROOT / "data" / "prompts.csv"
 MAX_BODY = 1_000_000
 
 
@@ -22,36 +24,42 @@ def _text(body: dict, key: str) -> str:
 
 
 def api_suggest(body: dict) -> dict:
-    result = core.suggest(_text(body, "prompt"))
+    result = lint.analyze(_text(body, "prompt"))  # rules only: instant, offline, no AI
     result["weights"] = config.WEIGHTS.get(result["task_type"], config.WEIGHTS["other"])  # for the 'not needed' chips
     return result
 
 
-def api_compare(body: dict) -> dict:
-    return core.compare(core.validate_prompt(_text(body, "original")), core.validate_prompt(_text(body, "improved")))
+def api_technique(body: dict) -> dict:
+    return techniques.apply(_text(body, "name"), _text(body, "prompt"))
 
 
-def api_demo(body: dict) -> dict:
-    llm.DEMO = body.get("on") is True
-    return {"demo": llm.DEMO}
+def api_test(body: dict) -> dict:
+    return local.compare(core.validate_prompt(_text(body, "original")), core.validate_prompt(_text(body, "edited")))
 
 
-ROUTES = {"/api/suggest": api_suggest, "/api/compare": api_compare, "/api/demo": api_demo}
+ROUTES = {"/api/suggest": api_suggest, "/api/technique": api_technique, "/api/test": api_test}
 
 
-def example_prompts() -> list[str]:
-    """Prompts the batch has already analyzed: the ones demo mode can replay from the cache."""
-    if not RESULTS.exists():
+def example_prompts() -> list[dict]:
+    """The team's prompts (data/prompts.csv), for the 'load an example' picker."""
+    if not EXAMPLES.exists():
         return []
-    prompts = []
-    for line in RESULTS.read_text(encoding="utf-8").splitlines():
+    for encoding in ("utf-8-sig", "cp1252"):
         try:
-            prompt = json.loads(line)["prompt"]
-        except (ValueError, KeyError):  # a line cut off by Ctrl+C
+            with EXAMPLES.open(encoding=encoding, newline="") as f:
+                rows = list(csv.DictReader(f))
+            break
+        except UnicodeDecodeError:
             continue
-        if prompt not in prompts:
-            prompts.append(prompt)
-    return prompts
+    else:
+        return []
+    out = []
+    for row in rows:
+        row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+        prompt = row.get("prompt") or row.get("prompt_text") or row.get("text") or ""
+        if prompt:
+            out.append({"prompt": prompt, "domain": row.get("domain", "").lower(), "quality": row.get("quality", "").lower()})
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -78,8 +86,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/api/examples":
             self._json(200, {"prompts": example_prompts()})
+        elif self.path == "/api/techniques":
+            self._json(200, {"techniques": [{"name": n, "label": label, "principle": p}
+                                            for n, (label, p, _) in techniques.TECHNIQUES.items()]})
         elif self.path == "/api/state":
-            self._json(200, {"demo": llm.DEMO})
+            self._json(200, {"local_model": local.available()})
         else:
             self._json(404, {"error": "Not found"})
 
@@ -94,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._local_host():
                 return self._json(403, {"error": "Forbidden"})
             # Browsers only send application/json cross-origin after a permission check, so other web pages
-            # cannot make this server spend the API key.
+            # cannot make this server run the local model.
             if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
                 return self._json(415, {"error": "Content-Type must be application/json."})
             route = ROUTES.get(self.path)
@@ -109,11 +120,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, route(body))
         except ValueError as e:
             self._json(400, {"error": str(e)})
-        except llm.DemoMiss as e:
-            self._json(404, {"error": str(e)})
-        except llm.DailyLimit as e:
-            self._json(429, {"error": str(e)})
-        except llm.LLMError as e:
+        except local.LocalModelError as e:
             self._json(503, {"error": str(e)})
         except Exception:  # never a traceback page, and the server keeps serving
             self._json(500, {"error": "Something went wrong on the server. Check the terminal and try again."})
@@ -128,7 +135,10 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8600)
     args = parser.parse_args()
     httpd = make_server(args.port)
-    print(f"PromptLens editor: http://127.0.0.1:{args.port}  (Ctrl+C to stop)")
+    print(f"PromptLens: http://127.0.0.1:{args.port}  (Ctrl+C to stop)")
+    if not local.available():
+        print("Note: the small local model is not available, so 'Test my edits' will not work until you run: "
+              f"ollama pull {local.MODEL}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -73,3 +73,20 @@ def test_local_model_errors_are_explained(monkeypatch):
     monkeypatch.setattr(local, "_post", lambda path, body=None, timeout=0: {"models": []})
     with pytest.raises(local.LocalModelError, match="ollama pull"):
         local.ask("hi")
+
+
+def test_inline_bullet_characters_are_counted():
+    assert c.count("bullet", "• one thing • another thing • last thing") == 3
+    assert c.count("bullet", "• a\n• b\n- c") == 3
+
+
+def test_a_counted_bullet_demand_is_not_double_counted_as_a_format():
+    cons = c.constraints_of("Summarize in exactly 3 bullet points.")
+    assert [(x["kind"], x["unit"]) for x in cons] == [("exact", "bullet")]
+    assert [(x["kind"], x["unit"]) for x in c.constraints_of("answer as bullet points")] == [("format", "bullets")]
+
+
+def test_inline_numbered_lists_count_but_stray_numbers_do_not():
+    assert c.count("bullet", "1. sun enters; 2. blue scatters; 3. blue wins") == 3
+    assert c.count("bullet", "We shipped version 3. Next we start") == 0
+    assert c.count("bullet", "1. a\n2. b\n- c") == 3

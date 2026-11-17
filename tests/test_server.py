@@ -1,3 +1,4 @@
+import http.client
 import json
 import threading
 import urllib.error
@@ -6,16 +7,12 @@ import urllib.request
 import pytest
 
 import server
-from promptlens import config, core, llm
-
-FAKE_RESULT = {"task_type": "code", "technique": "zero-shot", "items": {}, "risk": {"flag": False, "reason": ""},
-               "rules": {}, "score": 3.0, "suggestions": []}
+from promptlens import config, lint, local, techniques
 
 
 @pytest.fixture
 def base(monkeypatch, tmp_path):
-    monkeypatch.setattr(server, "RESULTS", tmp_path / "results.jsonl")
-    monkeypatch.setattr(llm, "DEMO", False)
+    monkeypatch.setattr(server, "EXAMPLES", tmp_path / "prompts.csv")
     httpd = server.make_server(0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{httpd.server_address[1]}"
@@ -40,16 +37,14 @@ def test_index_is_served(base):
 
 
 def test_unknown_path_is_404(base):
-    assert call(base, "/nope")[0] == 404
+    assert call(base, "/nope")[0] == 404 and call(base, "/api/nope", {})[0] == 404
 
 
-def test_suggest_returns_the_result_plus_weights(base, monkeypatch):
-    seen = []
-    monkeypatch.setattr(core, "suggest", lambda p: seen.append(p) or dict(FAKE_RESULT))
-    status, body = call(base, "/api/suggest", {"prompt": "  fix my code "})
+def test_suggest_runs_our_own_rules_with_no_model_and_adds_weights(base):
+    status, body = call(base, "/api/suggest", {"prompt": "fix my code i think please do it fast"})
     data = json.loads(body)
-    assert status == 200 and seen == ["  fix my code "] and data["score"] == 3.0
-    assert data["weights"] == config.WEIGHTS["code"]
+    assert status == 200 and {s["rule"] for s in data["suggestions"]} >= {"R01", "R02"}
+    assert data["weights"] == config.WEIGHTS[data["task_type"]] and data["score_breakdown"]
 
 
 @pytest.mark.parametrize("raw", [b"not json", b"[1, 2]", b"{}", b'{"prompt": 5}'])
@@ -58,76 +53,63 @@ def test_bad_bodies_are_400_with_a_json_error(base, raw):
     assert status == 400 and "error" in json.loads(body)
 
 
-def test_empty_prompt_is_400(base):
+def test_empty_and_too_long_prompts_are_400(base):
     assert call(base, "/api/suggest", {"prompt": "   "})[0] == 400
-
-
-def test_too_long_prompt_is_400_and_states_the_limit(base):
     status, body = call(base, "/api/suggest", {"prompt": "a" * 4001})
     assert status == 400 and "4000" in json.loads(body)["error"]
 
 
-def test_daily_limit_is_429_and_the_server_keeps_serving(base, monkeypatch):
-    def limited(p):
-        raise llm.DailyLimit("daily limit reached; try again in 19m")
-
-    monkeypatch.setattr(core, "suggest", limited)
-    status, body = call(base, "/api/suggest", {"prompt": "hello"})
-    assert status == 429 and "19m" in json.loads(body)["error"]
-    monkeypatch.setattr(core, "suggest", lambda p: dict(FAKE_RESULT))
-    assert call(base, "/api/suggest", {"prompt": "hello"})[0] == 200
+def test_techniques_are_listed_and_applied(base):
+    listed = json.loads(call(base, "/api/techniques")[1])["techniques"]
+    assert [t["name"] for t in listed] == list(techniques.TECHNIQUES) and all(t["label"] and t["principle"] for t in listed)
+    status, body = call(base, "/api/technique", {"name": "cot", "prompt": "why is the sky blue"})
+    assert status == 200 and "step by step" in json.loads(body)["text"]
+    assert call(base, "/api/technique", {"name": "magic", "prompt": "x"})[0] == 400
 
 
-def test_demo_cache_miss_is_404_and_other_llm_errors_are_503(base, monkeypatch):
-    def miss(p):
-        raise llm.DemoMiss("not cached")
+def test_test_route_uses_the_local_model_and_explains_when_it_is_missing(base, monkeypatch):
+    monkeypatch.setattr(local, "compare", lambda o, e: {"compliance_original": 0.0, "compliance_edited": 1.0, "runs": []})
+    status, body = call(base, "/api/test", {"original": " a ", "edited": "b under 5 words"})
+    assert status == 200 and json.loads(body)["compliance_edited"] == 1.0
 
-    monkeypatch.setattr(core, "suggest", miss)
-    assert call(base, "/api/suggest", {"prompt": "hello"})[0] == 404
+    def down(o, e):
+        raise local.LocalModelError("Ollama is not running. Start it")
 
-    def down(p):
-        raise llm.LLMError("API call failed")
-
-    monkeypatch.setattr(core, "suggest", down)
-    assert call(base, "/api/suggest", {"prompt": "hello"})[0] == 503
+    monkeypatch.setattr(local, "compare", down)
+    status, body = call(base, "/api/test", {"original": "a", "edited": "b"})
+    assert status == 503 and "Ollama" in json.loads(body)["error"]
+    assert call(base, "/api/test", {"original": "a"})[0] == 400
+    assert call(base, "/")[0] == 200  # the server survived
 
 
 def test_unexpected_crash_is_a_json_500_and_the_server_survives(base, monkeypatch):
     def crash(p):
         raise RuntimeError("bug")
 
-    monkeypatch.setattr(core, "suggest", crash)
-    status, body = call(base, "/api/suggest", {"prompt": "hello"})
+    monkeypatch.setattr(lint, "analyze", crash)
+    status, body = call(base, "/api/suggest", {"prompt": "hello there"})
     assert status == 500 and "error" in json.loads(body)
     assert call(base, "/")[0] == 200
 
 
-def test_compare_validates_both_prompts_and_returns_the_result(base, monkeypatch):
-    seen = []
-    monkeypatch.setattr(core, "compare", lambda o, n: seen.append((o, n)) or {"win_rate": 0.6, "runs": []})
-    status, body = call(base, "/api/compare", {"original": " a ", "improved": "b\r\nc"})
-    assert status == 200 and json.loads(body)["win_rate"] == 0.6 and seen == [("a", "b\nc")]
-    assert call(base, "/api/compare", {"original": "a"})[0] == 400
+def test_state_reports_whether_the_local_model_is_installed(base, monkeypatch):
+    monkeypatch.setattr(local, "available", lambda model=local.MODEL: True)
+    assert json.loads(call(base, "/api/state")[1]) == {"local_model": True}
 
 
-def test_demo_toggle_and_state(base):
-    assert json.loads(call(base, "/api/state")[1]) == {"demo": False}
-    assert json.loads(call(base, "/api/demo", {"on": True})[1]) == {"demo": True}
-    assert llm.DEMO is True and json.loads(call(base, "/api/state")[1]) == {"demo": True}
-
-
-def test_examples_skip_broken_lines_and_duplicates(base, tmp_path):
-    (tmp_path / "results.jsonl").write_text(
-        json.dumps({"prompt": "one"}) + "\n" + '{"prompt": "tr' + "\n" + json.dumps({"prompt": "two"}) + "\n"
-        + json.dumps({"prompt": "one"}) + "\n", encoding="utf-8")
-    assert json.loads(call(base, "/api/examples")[1]) == {"prompts": ["one", "two"]}
-    (tmp_path / "results.jsonl").unlink()
+def test_examples_come_from_the_teams_prompt_csv_in_either_encoding(base, tmp_path):
+    (tmp_path / "prompts.csv").write_bytes(
+        "Domain,Quality,Prompt_Text\r\nCode,Bad,fix my code\r\nData,Good,summarize the tide’s pull\r\nData,Good,\r\n".encode("cp1252"))
+    got = json.loads(call(base, "/api/examples")[1])["prompts"]
+    assert got == [{"prompt": "fix my code", "domain": "code", "quality": "bad"},
+                   {"prompt": "summarize the tide’s pull", "domain": "data", "quality": "good"}]
+    (tmp_path / "prompts.csv").unlink()
     assert json.loads(call(base, "/api/examples")[1]) == {"prompts": []}
 
 
 def test_post_without_a_json_content_type_is_rejected(base):
-    """A web page you visit could otherwise POST to the local server and spend your API quota."""
-    req = urllib.request.Request(base + "/api/suggest", data=b'{"prompt": "hi"}', method="POST",
+    """A web page you visit could otherwise POST to the local server and make it run the local model."""
+    req = urllib.request.Request(base + "/api/suggest", data=b'{"prompt": "hi there"}', method="POST",
                                  headers={"Content-Type": "text/plain"})
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req, timeout=10)
@@ -136,12 +118,12 @@ def test_post_without_a_json_content_type_is_rejected(base):
 
 def test_a_foreign_host_header_is_rejected(base):
     """DNS-rebinding guard: only 127.0.0.1 / localhost may address the server."""
-    import http.client
-    c = http.client.HTTPConnection("127.0.0.1", int(base.rsplit(":", 1)[1]), timeout=10)
+    port = int(base.rsplit(":", 1)[1])
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     c.request("GET", "/", headers={"Host": "evil.example"})
     assert c.getresponse().status == 403
     c.close()
-    c = http.client.HTTPConnection("127.0.0.1", int(base.rsplit(":", 1)[1]), timeout=10)
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     c.request("GET", "/", headers={"Host": "localhost:8600"})
     assert c.getresponse().status == 200
     c.close()
