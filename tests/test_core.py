@@ -26,3 +26,67 @@ def test_score_uses_task_type_weights():
     present.update(task=True, context=True)
     assert core.score("qa", present) == 8.0
     assert core.score("unknown-type", present) == 5.6
+
+
+ALL_ITEMS = ["role", "context", "task", "constraints", "output_format", "examples"]
+
+
+def _analysis(task_present=True, task_type="qa"):
+    items = {i: {"present": i == "task" and task_present, "reason": "r"} for i in ALL_ITEMS}
+    return {"task_type": task_type, "technique": "zero-shot", "items": items,
+            "risk": {"flag": False, "reason": ""}}
+
+
+def _fake_json(reply):
+    def fake(role, s, u, validate=None):
+        if validate:
+            validate(reply)
+        return reply
+    return fake
+
+
+def test_fill_placeholders_uses_default_when_blank():
+    out = core.fill_placeholders("Explain X to [AUDIENCE] in [LENGTH].",
+                                 {"AUDIENCE": "  ", "LENGTH": "100 words"},
+                                 {"AUDIENCE": "a general audience", "LENGTH": "a short answer"})
+    assert out == "Explain X to a general audience in 100 words."
+
+
+def test_analyze_validates_and_scores(monkeypatch):
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(_analysis()))
+    a = core.analyze("what is the capital of France")
+    assert a["score"] == 6.0 and a["rules"]["word_count"] == 6
+
+
+def test_analyze_validator_rejects_missing_item(monkeypatch):
+    bad = {"task_type": "qa", "technique": "zero-shot", "items": {}, "risk": {"flag": False, "reason": ""}}
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
+    with pytest.raises(ValueError):
+        core.analyze("hello")
+
+
+def test_analyze_unknown_task_type_becomes_other(monkeypatch):
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(_analysis(task_type="poetry")))
+    assert core.analyze("hello there")["task_type"] == "other"
+
+
+def test_analyze_empty_prompt_makes_no_api_call(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("API must not be called")
+    monkeypatch.setattr(core.llm, "chat_json", boom)
+    with pytest.raises(ValueError):
+        core.analyze("   ")
+
+
+def test_rewrite_rejects_placeholder_without_default(monkeypatch):
+    bad = {"improved": "Write for [AUDIENCE].", "changes": [{"change": "c", "reason": "r"}], "placeholders": {}}
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
+    with pytest.raises(ValueError):
+        core.rewrite("write", _analysis())
+
+
+def test_rewrite_returns_model_json(monkeypatch):
+    good = {"improved": "Write for [AUDIENCE].", "changes": [{"change": "c", "reason": "r"}],
+            "placeholders": {"AUDIENCE": "a general audience"}}
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(good))
+    assert core.rewrite("write", _analysis())["placeholders"] == {"AUDIENCE": "a general audience"}
