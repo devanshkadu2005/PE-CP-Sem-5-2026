@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import time
 from typing import Callable
 
@@ -26,6 +27,10 @@ class RateLimited(Exception):
     pass
 
 
+class DailyLimit(LLMError):
+    """Free-tier daily quota used up. Retrying is pointless until it resets."""
+
+
 _clients: dict[str, OpenAI] = {}
 
 
@@ -43,7 +48,14 @@ def _call_api(role: str, messages: list[dict], temperature: float, json_mode: bo
         kwargs["response_format"] = {"type": "json_object"}
     try:
         resp = _clients[role].chat.completions.create(**kwargs)
-    except (RateLimitError, APITimeoutError, APIConnectionError) as e:  # transient: back off and retry
+    except RateLimitError as e:
+        msg = str(e)
+        if "per day" in msg or "(TPD)" in msg or "(RPD)" in msg:
+            wait = re.search(r"try again in ([0-9hms.]+)", msg)
+            raise DailyLimit(f"Daily free-tier limit reached for {cfg['model']} ({role}). "
+                             f"Try again in {wait.group(1) if wait else 'a while'}. Finished work is saved.") from e
+        raise RateLimited() from e
+    except (APITimeoutError, APIConnectionError) as e:  # transient: back off and retry
         raise RateLimited() from e
     except Exception as e:
         raise LLMError(f"API call failed ({cfg['model']}): {e}") from e

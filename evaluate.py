@@ -81,7 +81,16 @@ def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> Non
             analysis = core.analyze(prompt)
             rw = core.rewrite(prompt, analysis)
             filled = core.fill_placeholders(rw["improved"], {}, rw["placeholders"])
-            comparison = core.compare(prompt, filled)
+            if filled == prompt:  # nothing was rewritten: comparing a prompt with itself only spends quota
+                comparison = {"runs": [], "win_rate": None, "avg_tokens_original": None,
+                              "avg_tokens_improved": None, "skipped": "unchanged"}
+            else:
+                comparison = core.compare(prompt, filled)
+        except llm.DailyLimit as e:
+            print(f"{r['id']}: stopped: {e}")
+            print("Stopping the run so the other models' quota is not spent on answers that cannot be judged. "
+                  "Re-run the same command after the limit resets; finished prompts are skipped.")
+            return
         except (llm.LLMError, ValueError) as e:
             print(f"{r['id']}: error: {e}")
             continue
@@ -90,7 +99,8 @@ def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> Non
         _ensure_newline(out)
         with out.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        print(f"{r['id']}: win_rate={comparison['win_rate']:.2f}", flush=True)
+        print(f"{r['id']}: " + ("unchanged, not compared" if comparison["win_rate"] is None
+                                   else f"win_rate={comparison['win_rate']:.2f}"), flush=True)
 
 
 def summary(results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:

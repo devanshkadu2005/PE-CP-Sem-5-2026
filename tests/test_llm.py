@@ -178,3 +178,34 @@ def test_connection_error_is_retried_like_a_rate_limit(monkeypatch):
     made, req = _install_client(monkeypatch, openai.APIConnectionError(request=req))
     with pytest.raises(llm.RateLimited):
         llm._call_api("target", [{"role": "user", "content": "x"}], 0.7, False)
+
+
+def test_daily_limit_is_not_retried(monkeypatch):
+    call, calls = fake([llm.DailyLimit("judge: daily token limit")])
+    monkeypatch.setattr(llm, "_call_api", call)
+    with pytest.raises(llm.DailyLimit):
+        llm.chat("judge", "s", "u")
+    assert len(calls) == 1
+
+
+def test_groq_tokens_per_day_429_becomes_daily_limit(monkeypatch):
+    import httpx
+    import openai
+    req = httpx.Request("POST", "http://x.test")
+    err = openai.RateLimitError(
+        "Rate limit reached for model `openai/gpt-oss-120b` on tokens per day (TPD): Limit 200000, Used 199622. "
+        "Please try again in 19m40.656s.", response=httpx.Response(429, request=req), body=None)
+    _install_client(monkeypatch, err)
+    with pytest.raises(llm.DailyLimit, match="19m40"):
+        llm._call_api("judge", [{"role": "user", "content": "x"}], 0, False)
+
+
+def test_per_minute_429_is_still_retried(monkeypatch):
+    import httpx
+    import openai
+    req = httpx.Request("POST", "http://x.test")
+    err = openai.RateLimitError("Rate limit reached on tokens per minute (TPM): Limit 8000. Please try again in 2.1s.",
+                                response=httpx.Response(429, request=req), body=None)
+    _install_client(monkeypatch, err)
+    with pytest.raises(llm.RateLimited):
+        llm._call_api("judge", [{"role": "user", "content": "x"}], 0, False)

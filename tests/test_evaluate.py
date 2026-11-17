@@ -228,3 +228,47 @@ def test_run_skips_blank_prompt_rows(tmp_path, fakes):
     out = tmp_path / "results.jsonl"
     evaluate.run(data=path, out=out)
     assert [json.loads(x)["id"] for x in out.read_text(encoding="utf-8").splitlines()] == ["p001", "p003"]
+
+
+def test_run_stops_at_a_daily_limit_instead_of_burning_quota(tmp_path, monkeypatch, capsys):
+    seen = []
+
+    def analyze(p):
+        seen.append(p)
+        if p == "second":
+            raise llm.DailyLimit("judge model daily token limit reached; try again in 19m")
+        return {"task_type": "qa", "technique": "zero-shot", "items": {}, "risk": {"flag": False, "reason": ""},
+                "rules": {}, "score": 3.0}
+
+    monkeypatch.setattr(core, "analyze", analyze)
+    monkeypatch.setattr(core, "rewrite", lambda p, a: {"improved": p + "!", "changes": [], "placeholders": {}})
+    monkeypatch.setattr(core, "compare", lambda o, n: {"runs": [], "win_rate": 0.5,
+                                                      "avg_tokens_original": 1.0, "avg_tokens_improved": 1.0})
+    csv = make_csv(tmp_path, [["a", "code", "f", "first"], ["b", "code", "f", "second"], ["c", "code", "f", "third"]])
+    evaluate.run(data=csv, out=tmp_path / "results.jsonl")
+    assert seen == ["first", "second"]  # "third" never attempted
+    assert "daily" in capsys.readouterr().out.lower()
+
+
+def test_run_does_not_spend_api_calls_comparing_an_unchanged_prompt(tmp_path, fakes, monkeypatch):
+    compared = []
+    monkeypatch.setattr(core, "rewrite", lambda p, a: {"improved": p, "changes": [], "placeholders": {}})
+    monkeypatch.setattr(core, "compare", lambda o, n: compared.append(o) or {})
+    csv = make_csv(tmp_path, [["a", "code", "f", "already good"]])
+    out = tmp_path / "results.jsonl"
+    evaluate.run(data=csv, out=out)
+    rec = json.loads(out.read_text(encoding="utf-8"))
+    assert compared == [] and rec["compare"]["runs"] == [] and rec["compare"]["win_rate"] is None
+
+
+def test_summary_with_skipped_unchanged_prompts(tmp_path):
+    skipped = _record("c", "data", "p3", "p3", None)
+    skipped["compare"].update(avg_tokens_original=None, avg_tokens_improved=None)
+    records = [_record("a", "academic", "p1", "p1 improved", 1.0), _record("b", "code", "p2", "p2 x", 0.5), skipped]
+    out = tmp_path / "results.jsonl"
+    out.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    evaluate.summary(results=out, out_dir=tmp_path)
+    s = pd.read_csv(tmp_path / "summary.csv", index_col=0)
+    assert (s.loc["rewritten", "n"], s.loc["rewritten", "win_rate"]) == (2, 0.75)
+    assert s.loc["unchanged", "n"] == 1 and pd.isna(s.loc["unchanged", "win_rate"])
+    assert (tmp_path / "win_rate_by_domain.png").exists()
