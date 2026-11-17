@@ -90,3 +90,17 @@ def test_inline_numbered_lists_count_but_stray_numbers_do_not():
     assert c.count("bullet", "1. sun enters; 2. blue scatters; 3. blue wins") == 3
     assert c.count("bullet", "We shipped version 3. Next we start") == 0
     assert c.count("bullet", "1. a\n2. b\n- c") == 3
+
+
+def test_local_compare_also_checks_the_users_own_limits_from_the_original_prompt():
+    answers = {"say hi in under 4 words": "hello there friend", "say hi in under 4 words. Return valid JSON only.": "hello there my dear friend"}
+    out = local.compare("say hi in under 4 words", "say hi in under 4 words. Return valid JSON only.", runs=1,
+                        ask_fn=lambda p, seed=0: answers[p])
+    assert [c["value"] for c in out["own_constraints"]] == [4]
+    assert out["own_rate_original"] == 1.0 and out["own_rate_edited"] == 0.0  # the edit made it break the user's own limit
+    assert out["runs"][0]["own_checks_edited"][0]["passed"] is False
+
+
+def test_local_compare_without_own_limits_reports_none():
+    out = local.compare("say hi", "say hi as JSON", runs=1, ask_fn=lambda p, seed=0: "{}")
+    assert out["own_constraints"] == [] and out["own_rate_original"] is None

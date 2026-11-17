@@ -1,9 +1,7 @@
-"""Analyze -> rewrite -> compare. Pure logic plus calls through llm.py."""
-import hashlib
-import random
+"""Shared helpers: input validation, the checklist score, and applying chosen suggestions to a prompt."""
 import re
 
-from promptlens import config, llm, stats
+from promptlens import config
 
 
 def validate_prompt(prompt: str) -> str:
@@ -34,95 +32,6 @@ def score(task_type: str, present: dict[str, bool]) -> float:
     return round(10 * got / total, 1)
 
 
-from promptlens.templates import JUDGE_SYSTEM, SUGGEST_SYSTEM  # noqa: E402
-
-TECHNIQUES = {"zero-shot", "few-shot", "chain-of-thought", "persona", "mixed"}
-
-
-def _validate_analysis(d: dict) -> None:
-    for key in ("task_type", "technique", "items", "risk"):
-        if key not in d:
-            raise ValueError(f"missing key: {key}")
-    if not isinstance(d["items"], dict):
-        raise ValueError("items must be an object")
-    for item in config.ITEMS:
-        entry = d["items"].get(item)
-        if not isinstance(entry, dict) or not isinstance(entry.get("present"), bool) or not isinstance(entry.get("reason"), str):
-            raise ValueError(f"bad checklist entry: {item}")
-    risk = d["risk"]
-    if not isinstance(risk, dict) or not isinstance(risk.get("flag"), bool):
-        raise ValueError("bad risk entry")
-
-
-def _analysis_from(d: dict, prompt: str) -> dict:
-    task_type = d["task_type"] if d["task_type"] in config.TASK_TYPES else "other"
-    technique = d["technique"] if d["technique"] in TECHNIQUES else "mixed"
-    items = {i: {"present": d["items"][i]["present"], "reason": d["items"][i]["reason"]} for i in config.ITEMS}
-    risk = {"flag": d["risk"]["flag"], "reason": str(d["risk"].get("reason", ""))}
-    present = {i: items[i]["present"] for i in config.ITEMS}
-    return {"task_type": task_type, "technique": technique, "items": items, "risk": risk,
-            "rules": rule_checks(prompt), "score": score(task_type, present)}
-
-
-def _validate_suggest(d: dict) -> None:
-    _validate_analysis(d)
-    if not isinstance(d.get("suggestions"), list):
-        raise ValueError("suggestions must be a list")
-
-
-def _suggestion(kind, principle, original, replacement, position, reason, start, end, source) -> dict:
-    key = f"{kind}|{original}|{replacement}|{position}"
-    return {"id": hashlib.sha1(key.encode()).hexdigest()[:10], "kind": kind, "principle": principle,
-            "original": original, "replacement": replacement, "start": start, "end": end,
-            "position": position, "reason": reason, "source": source}
-
-
-def _locate(prompt: str, raw: list) -> list[dict]:
-    """Turn the model's quoted suggestions into positioned ones. Models are bad at character offsets, so we find
-    the quoted words ourselves; a quote that is not in the prompt verbatim drops that suggestion."""
-    out, cursor = [], {}
-    for r in raw:
-        if not isinstance(r, dict):
-            continue
-        kind, principle = r.get("kind"), r.get("principle")
-        original, replacement, position = r.get("original") or "", r.get("replacement"), r.get("position")
-        reason = str(r.get("reason", ""))
-        if kind not in config.KINDS or principle not in config.PRINCIPLES:
-            continue
-        if replacement is not None and not isinstance(replacement, str):
-            continue
-        if kind == "add":
-            if position not in ("start", "end"):
-                continue
-            out.append(_suggestion(kind, principle, "", replacement, position, reason, None, None, "llm"))
-            continue
-        if kind == "cut" or (kind == "replace" and replacement == ""):
-            kind, replacement = "cut", ""  # replacing words with nothing is a cut
-        if not isinstance(original, str) or not original.strip():
-            continue
-        if kind in ("replace", "fix") and replacement is not None and replacement == original:
-            continue
-        i = prompt.find(original, cursor.get(original, 0))  # repeated words map to successive occurrences
-        if i < 0:
-            continue
-        cursor[original] = i + len(original)
-        out.append(_suggestion(kind, principle, original, replacement, None, reason, i, i + len(original), "llm"))
-    return out
-
-
-def suggest(prompt: str) -> dict:
-    prompt = validate_prompt(prompt)
-    d = llm.chat_json("analyzer", SUGGEST_SYSTEM, prompt, _validate_suggest)
-    result = _analysis_from(d, prompt)
-    found = _locate(prompt, d["suggestions"])
-    vague = "|".join(re.escape(w) for w in sorted(config.VAGUE_WORDS, key=len, reverse=True))
-    for m in re.finditer(rf"\b({vague})\b", prompt, re.IGNORECASE):
-        if any(s["start"] is not None and s["start"] < m.end() and m.start() < s["end"] for s in found):
-            continue  # the model already has an opinion about these words
-        found.append(_suggestion("fix", "ambiguity", m.group(0), None, None,
-                                 f"Vague word: say exactly what you mean by '{m.group(0)}'.", m.start(), m.end(), "rule"))
-    result["suggestions"] = found[:config.MAX_SUGGESTIONS]
-    return result
 
 
 def apply(prompt: str, suggestions: list[dict], ids: set[str] | None = None) -> str:
@@ -148,33 +57,3 @@ def apply(prompt: str, suggestions: list[dict], ids: set[str] | None = None) -> 
     return text
 
 
-def _validate_verdict(d: dict) -> None:
-    d["winner"] = str(d.get("winner", "")).strip().lower()  # tolerate 1, " 2", "Tie"
-    if d["winner"] not in {"1", "2", "tie"}:
-        raise ValueError("winner must be '1', '2' or 'tie'")
-    d["reason"] = str(d.get("reason", ""))
-
-
-def compare(original: str, improved: str, runs: int = config.RUNS, rng: random.Random | None = None) -> dict:
-    # Stable default seed (not built-in hash(), which changes per process) so reruns hit the cache.
-    rng = rng or random.Random(int(hashlib.sha256(original.encode()).hexdigest(), 16) % 2**32)
-    results = []
-    for i in range(runs):
-        out_o = llm.chat("target", "", original, run=i)
-        out_i = llm.chat("target", "", improved, run=i)
-        improved_first = rng.random() < 0.5
-        first, second = (out_i, out_o) if improved_first else (out_o, out_i)
-        user = "\n\n".join([f"ORIGINAL PROMPT:\n{original}", f"RESPONSE 1:\n{first['text']}", f"RESPONSE 2:\n{second['text']}"])
-        verdict = llm.chat_json("judge", JUDGE_SYSTEM, user, _validate_verdict)
-        if verdict["winner"] == "tie":
-            winner = "tie"
-        else:
-            winner = "improved" if (verdict["winner"] == "1") == improved_first else "original"
-        results.append({"winner": winner, "improved_first": improved_first, "reason": verdict["reason"],
-                        "output_original": out_o["text"], "output_improved": out_i["text"],
-                        "tokens_original": out_o["tokens"], "tokens_improved": out_i["tokens"]})
-    n = len(results) or 1
-    return {"runs": results,
-            "win_rate": stats.win_rate([r["winner"] for r in results]),
-            "avg_tokens_original": sum(r["tokens_original"] for r in results) / n,
-            "avg_tokens_improved": sum(r["tokens_improved"] for r in results) / n}

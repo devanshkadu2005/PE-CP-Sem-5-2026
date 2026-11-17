@@ -32,7 +32,7 @@ def available(model: str = MODEL) -> bool:
         return False
 
 
-def ask(prompt: str, *, seed: int = 0, num_predict: int = 350, temperature: float = 0.7, model: str = MODEL) -> str:
+def ask(prompt: str, *, seed: int = 0, num_predict: int = 250, temperature: float = 0.7, model: str = MODEL) -> str:
     if not available(model):
         raise LocalModelError(f"The local model '{model}' is not installed. Run: ollama pull {model}")
     out = _post("/api/generate", {"model": model, "prompt": prompt, "stream": False,
@@ -44,21 +44,29 @@ def ask(prompt: str, *, seed: int = 0, num_predict: int = 350, temperature: floa
 
 
 def compare(original: str, edited: str, runs: int = 3, ask_fn=None) -> dict:
-    """Run both prompts through the local model, then let OUR CODE check each answer against the constraints
-    the edited prompt states. Returns per-run answers and checks plus overall compliance rates."""
+    """Run both prompts through the local model, then let OUR CODE check each answer.
+
+    Two views: (1) the limits and formats the EDITED prompt states (did the model follow what you added?), and
+    (2) the user's OWN limits from the ORIGINAL prompt (did the edit keep, or break, what the user asked for?)."""
     from promptlens import compliance, lint
 
     ask_fn = ask_fn or ask
     constraints = compliance.constraints_of(edited)
-    rows, passed = [], {"original": [], "edited": []}
+    own = compliance.constraints_of(original)
+    rows, passed, own_passed = [], {"original": [], "edited": []}, {"original": [], "edited": []}
     for i in range(runs):
         a, b = ask_fn(original, seed=i), ask_fn(edited, seed=i)
         ca, cb = compliance.check(a, constraints), compliance.check(b, constraints)
+        oa, ob = compliance.check(a, own), compliance.check(b, own)
         passed["original"] += [r["passed"] for r in ca]
         passed["edited"] += [r["passed"] for r in cb]
+        own_passed["original"] += [r["passed"] for r in oa]
+        own_passed["edited"] += [r["passed"] for r in ob]
         rows.append({"answer_original": a, "answer_edited": b, "checks_original": ca, "checks_edited": cb,
+                     "own_checks_original": oa, "own_checks_edited": ob,
                      "words_original": compliance.count("word", a), "words_edited": compliance.count("word", b)})
     rate = lambda xs: (sum(xs) / len(xs)) if xs else None  # noqa: E731
-    return {"constraints": constraints, "runs": rows,
+    return {"constraints": constraints, "own_constraints": own, "runs": rows,
             "compliance_original": rate(passed["original"]), "compliance_edited": rate(passed["edited"]),
+            "own_rate_original": rate(own_passed["original"]), "own_rate_edited": rate(own_passed["edited"]),
             "tokens_prompt_original": lint.estimate_tokens(original), "tokens_prompt_edited": lint.estimate_tokens(edited)}

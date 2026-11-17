@@ -1,8 +1,11 @@
-"""Batch evaluation: python evaluate.py run [--limit N] | summary"""
+"""Evidence for the report. Nothing here needs an API key or an internet connection.
+
+python evaluate.py lint                 rule-based analysis of every prompt in data/prompts.csv
+python evaluate.py offline-test         a small local model answers the original and the edited prompt; our code checks the answers
+python evaluate.py offline-summary      compliance numbers from that run
+"""
 import argparse
 import json
-import random
-from collections import Counter
 from pathlib import Path
 
 import matplotlib
@@ -11,12 +14,14 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from promptlens import core, llm, stats  # noqa: E402
+from promptlens import core, lint, local  # noqa: E402
 
 DATA = Path("data/prompts.csv")
 RESULTS_DIR = Path("results")
-RESULTS = RESULTS_DIR / "results.jsonl"
+OFFLINE = RESULTS_DIR / "offline_test.jsonl"
 
+
+# ---------------------------------------------------------------- loading
 
 def _read_csv(path: Path) -> pd.DataFrame:
     """UTF-8 (with or without BOM), falling back to the cp1252 that Excel's plain 'CSV' save uses."""
@@ -26,8 +31,29 @@ def _read_csv(path: Path) -> pd.DataFrame:
         return pd.read_csv(path, dtype=str, encoding="cp1252")
 
 
+def _load_prompts(path: Path) -> list[dict]:
+    """Read the prompt CSV. Accepts id,domain,source,prompt or a form-style export (Domain, Quality, Prompt_Text)."""
+    df = _read_csv(path)
+    aliases = {"prompt_text": "prompt", "prompts": "prompt", "text": "prompt"}
+    df.columns = [aliases.get(c.strip().lower(), c.strip().lower()) for c in df.columns]
+    if "prompt" not in df.columns:
+        raise ValueError(f"{path} needs a 'prompt' column (or 'Prompt_Text'); found: {list(df.columns)}")
+    df = df.fillna("")
+    if "id" not in df.columns:
+        df["id"] = [f"p{i:03d}" for i in range(1, len(df) + 1)]  # numbered by row, so ids stay stable on re-runs
+    for col, default in (("domain", ""), ("source", "form"), ("quality", "")):
+        if col not in df.columns:
+            df[col] = default
+    df["domain"] = df["domain"].str.strip().str.lower()
+    df["quality"] = df["quality"].str.strip().str.lower()
+    df = df[df["prompt"].str.strip() != ""]
+    if df["id"].duplicated().any():
+        raise ValueError(f"duplicate ids in {path}: {sorted(df['id'][df['id'].duplicated()].unique())}")
+    return df.to_dict("records")
+
+
 def _read_results(path: Path) -> list[dict]:
-    """Read results.jsonl, skipping a line cut off by Ctrl+C."""
+    """Read a .jsonl results file, skipping a line cut off by Ctrl+C."""
     if not path.exists():
         return []
     records = []
@@ -46,30 +72,79 @@ def _ensure_newline(path: Path) -> None:
             f.write(bytes([10]))
 
 
-def _load_prompts(path: Path) -> list[dict]:
-    """Read the prompt CSV. Accepts id,domain,source,prompt or a form-style export (Domain, Prompt_Text, ...)."""
-    df = _read_csv(path)
-    aliases = {"prompt_text": "prompt", "prompts": "prompt", "text": "prompt"}
-    df.columns = [aliases.get(c.strip().lower(), c.strip().lower()) for c in df.columns]
-    if "prompt" not in df.columns:
-        raise ValueError(f"{path} needs a 'prompt' column (or 'Prompt_Text'); found: {list(df.columns)}")
-    df = df.fillna("")
-    if "id" not in df.columns:
-        df["id"] = [f"p{i:03d}" for i in range(1, len(df) + 1)]  # numbered by row, so ids stay stable on re-runs
-    for col, default in (("domain", ""), ("source", "form")):
-        if col not in df.columns:
-            df[col] = default
-    df["domain"] = df["domain"].str.strip().str.lower()
-    df = df[df["prompt"].str.strip() != ""]
-    if df["id"].duplicated().any():
-        raise ValueError(f"duplicate ids in {path}: {sorted(df['id'][df['id'].duplicated()].unique())}")
-    return df.to_dict("records")
+# ---------------------------------------------------------------- lint report
+
+def lint_report(data: Path = DATA, out_dir: Path = RESULTS_DIR) -> dict:
+    """Run the rule engine over every prompt: score before and after accepting every suggestion, rule frequencies,
+    and (if the CSV has a Quality column) whether the score separates the team's Good prompts from the Bad ones."""
+    records, rule_rows = [], []
+    for r in _load_prompts(data):
+        try:
+            before = lint.analyze(r["prompt"])
+        except ValueError:
+            continue
+        improved = core.apply(core.validate_prompt(r["prompt"]), before["suggestions"])
+        after = lint.analyze(improved)
+        for s in before["suggestions"]:
+            rule_rows.append({"rule": s["rule"], "principle": s["principle"], "kind": s["kind"], "id": r["id"]})
+        records.append({
+            "id": r["id"], "domain": r["domain"], "quality": r["quality"], "task_type": before["task_type"],
+            "score_before": before["score"], "score_after": after["score"],
+            "tokens_before": before["tokens"], "tokens_after": after["tokens"], "suggestions": len(before["suggestions"]),
+            "tokens_saved_by_cuts": sum(s["tokens_saved"] for s in before["suggestions"]),
+            "injection_flag": before["risk"]["flag"], "prompt": r["prompt"], "improved": improved})
+    df = pd.DataFrame(records)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out_dir / "lint_report.csv", index=False, encoding="utf-8-sig")
+
+    cols = ["score_before", "score_after", "tokens_before", "tokens_after", "suggestions"]
+    groups = {"all prompts": df}
+    for q in sorted(x for x in df["quality"].unique() if x):
+        groups[f"{q} (team label)"] = df[df["quality"] == q]
+    for d in sorted(x for x in df["domain"].unique() if x):
+        groups[d] = df[df["domain"] == d]
+    table = pd.DataFrame({n: {"n": len(g), **g[cols].mean().round(2).to_dict()} for n, g in groups.items()}).T
+    table["n"] = table["n"].astype(int)
+    table.to_csv(out_dir / "lint_summary.csv", index_label="group", encoding="utf-8-sig")
+    rules = (pd.DataFrame(rule_rows).groupby(["rule", "principle", "kind"])["id"].agg(times="count", prompts="nunique")
+             .reset_index().sort_values("times", ascending=False)) if rule_rows else pd.DataFrame()
+    rules.to_csv(out_dir / "lint_by_rule.csv", index=False, encoding="utf-8-sig")
+
+    separation = None
+    good, bad = df[df["quality"] == "good"]["score_before"], df[df["quality"] == "bad"]["score_before"]
+    if len(good) and len(bad):  # share of (good, bad) pairs where the good prompt scores higher; a tie counts half
+        wins = sum(1.0 if g > b else 0.5 if g == b else 0.0 for g in good for b in bad)
+        separation = wins / (len(good) * len(bad))
+
+    fig, ax = plt.subplots(figsize=(6.5, 4))
+    plot = table.loc[[n for n in table.index if n == "all prompts" or "team label" in n], ["score_before", "score_after"]]
+    plot.plot.bar(ax=ax, color=["#d93025", "#188038"])
+    ax.set_ylim(0, 10)
+    ax.set_ylabel("PromptLens score (out of 10)")
+    ax.set_xlabel("")
+    ax.legend(["as written", "after accepting every suggestion"])
+    plt.setp(ax.get_xticklabels(), rotation=0)
+    fig.tight_layout()
+    fig.savefig(out_dir / "score_before_after.png", dpi=150)
+    plt.close(fig)
+
+    print(table.to_string())
+    if separation is not None:
+        print(f"\nThe score ranks a Good prompt above a Bad one in {separation:.0%} of Good/Bad pairs "
+              f"(good mean {good.mean():.1f}, bad mean {bad.mean():.1f}).")
+    print("\nMost frequent rules:\n" + (rules.head(8).to_string(index=False) if len(rules) else "(none)"))
+    return {"n": len(df), "mean_before": float(df["score_before"].mean()), "mean_after": float(df["score_after"].mean()),
+            "separation": separation, "table": table, "rules": rules}
 
 
-def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> None:
+# ---------------------------------------------------------------- offline test (small local model + our checks)
+
+def offline_test(data: Path = DATA, out: Path = OFFLINE, limit: int | None = None, runs: int = 2, compare_fn=None) -> None:
+    """For each prompt: the small local model answers the original and the edited prompt (every suggestion accepted);
+    our code checks both answers. Resumable. Stops cleanly if the local model is not available."""
+    compare_fn = compare_fn or local.compare
     rows = _load_prompts(data)
-    if limit:
-        rows = rows[:limit]
+    rows = rows[:limit] if limit else rows
     out.parent.mkdir(parents=True, exist_ok=True)
     done = {r["id"] for r in _read_results(out)}
     for r in rows:
@@ -78,173 +153,72 @@ def run(limit: int | None = None, data: Path = DATA, out: Path = RESULTS) -> Non
         print(f"{r['id']}: working...", flush=True)
         try:
             prompt = core.validate_prompt(r["prompt"])
-            analysis = core.suggest(prompt)
-            suggestions = analysis.pop("suggestions")
-            filled = core.apply(prompt, suggestions)  # improved = every suggestion that has a replacement accepted
-            if filled == prompt:  # nothing was rewritten: comparing a prompt with itself only spends quota
-                comparison = {"runs": [], "win_rate": None, "avg_tokens_original": None,
-                              "avg_tokens_improved": None, "skipped": "unchanged"}
-            else:
-                comparison = core.compare(prompt, filled)
-        except llm.DailyLimit as e:
+            edited = core.apply(prompt, lint.analyze(prompt)["suggestions"])
+            # a prompt with nothing to accept is not compared with itself: identical prompts prove nothing
+            result = compare_fn(prompt, edited, runs=runs) if edited != prompt else None
+        except local.LocalModelError as e:
             print(f"{r['id']}: stopped: {e}")
-            print("Stopping the run so the other models' quota is not spent on answers that cannot be judged. "
-                  "Re-run the same command after the limit resets; finished prompts are skipped.")
             return
-        except (llm.LLMError, ValueError) as e:
+        except ValueError as e:
             print(f"{r['id']}: error: {e}")
             continue
-        record = {"id": r["id"], "domain": r["domain"], "source": r["source"], "prompt": prompt,
-                  "analysis": analysis, "suggestions": suggestions, "improved_filled": filled, "compare": comparison}
         _ensure_newline(out)
         with out.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        print(f"{r['id']}: " + ("unchanged, not compared" if comparison["win_rate"] is None
-                                   else f"win_rate={comparison['win_rate']:.2f}"), flush=True)
+            f.write(json.dumps({"id": r["id"], "domain": r["domain"], "quality": r["quality"], "prompt": prompt,
+                                "edited": edited, "result": result}, ensure_ascii=False) + "\n")
+        print(f"{r['id']}: " + ("unchanged, not compared" if result is None else "ok"), flush=True)
 
 
-def summary(results: Path = RESULTS, out_dir: Path = RESULTS_DIR) -> None:
-    records = _read_results(results)
+def offline_summary(out: Path = OFFLINE) -> dict:
+    records = _read_results(out)
     if not records:
-        print("No results yet. Run: python evaluate.py run")
-        return
-    df = pd.DataFrame([{
-        "id": r["id"], "domain": r["domain"], "prompt": r["prompt"],
-        "rewritten": r["improved_filled"] != r["prompt"],  # unchanged prompts give identical answers: 0.5 by construction
-        "win_rate": r["compare"]["win_rate"],
-        "avg_tokens_original": r["compare"]["avg_tokens_original"],
-        "avg_tokens_improved": r["compare"]["avg_tokens_improved"],
-        "avg_score": r["analysis"]["score"]} for r in records])
-    cols = ["win_rate", "avg_tokens_original", "avg_tokens_improved", "avg_score"]
-    groups = {"overall": df, "rewritten": df[df["rewritten"]], "unchanged": df[~df["rewritten"]]}
-    groups.update({domain: g for domain, g in df.groupby("domain")})
-    rows = {name: {"n": len(g), **g[cols].mean().to_dict()} for name, g in groups.items() if len(g)}
-    table = pd.DataFrame(rows).T
-    table["n"] = table["n"].astype(int)
-    table = table.round(2)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    table.to_csv(out_dir / "summary.csv", index_label="group", encoding="utf-8-sig")
-    print(table.to_string())
-
-    fig, ax = plt.subplots(figsize=(7, 4))
-    table["win_rate"].plot.bar(ax=ax, color="#4c78a8")
-    ax.axhline(0.5, color="red", linestyle="--")
-    ax.text(len(table) - 0.5, 0.51, "no difference", color="red", ha="right")
-    ax.set_ylim(0, 1)
-    ax.set_ylabel("win rate of improved prompt")
-    ax.set_xlabel("")
-    fig.tight_layout()
-    fig.savefig(out_dir / "win_rate_by_domain.png", dpi=150)
-    plt.close(fig)
-
-    losses = df[df["rewritten"] & (df["win_rate"] < 0.5)].copy()
-    losses["token_increase"] = losses["avg_tokens_improved"] - losses["avg_tokens_original"]
-    losses[["id", "domain", "prompt", "win_rate", "token_increase"]].to_csv(out_dir / "losses.csv", index=False, encoding="utf-8-sig")
-
-
-def pairs(n: int = 40, results: Path = RESULTS, out_dir: Path = RESULTS_DIR, force: bool = False) -> bool:
-    """Sample judged runs for blind human rating. The key file is never shown to raters."""
-    if (out_dir / "pairs_key.csv").exists() and not force:
-        print("pairs_key.csv already exists. Re-sampling would change which pair is P001 and make existing "
-              "ratings meaningless. Use --force to overwrite.")
-        return False
-    pool = [(rec["prompt"], run) for rec in _read_results(results) for run in rec["compare"]["runs"]]
-    chosen = random.Random(0).sample(pool, min(n, len(pool)))
-    humans, key = [], []
-    for i, (prompt, run) in enumerate(chosen, 1):
-        first_is_improved = run["improved_first"]
-        outputs = [run["output_improved"], run["output_original"]]
-        r1, r2 = outputs if first_is_improved else outputs[::-1]
-        if run["winner"] == "tie":
-            choice = "tie"
-        else:
-            choice = "1" if (run["winner"] == "improved") == first_is_improved else "2"
-        pid = f"P{i:03d}"
-        humans.append({"pair_id": pid, "task_prompt": prompt, "response_1": r1, "response_2": r2})
-        key.append({"pair_id": pid, "judge_choice": choice})
-    out_dir.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(humans, columns=["pair_id", "task_prompt", "response_1", "response_2"]).to_csv(
-        out_dir / "pairs_for_humans.csv", index=False, encoding="utf-8-sig")
-    pd.DataFrame(key, columns=["pair_id", "judge_choice"]).to_csv(out_dir / "pairs_key.csv", index=False, encoding="utf-8-sig")
-    print(f"{len(chosen)} pairs written. Give raters pairs_for_humans.csv only, never pairs_key.csv.")
-    return True
-
-
-def agreement(ratings: Path, key: Path = RESULTS_DIR / "pairs_key.csv") -> dict:
-    """Judge vs human-majority agreement. Ratings columns: pair_id, rater_1, rater_2[, rater_3] with 1/2/tie."""
-    r = _read_csv(ratings)
-    k = _read_csv(key)
-    rater_cols = [c for c in r.columns if c.startswith("rater_")]
-
-    def majority(row):
-        votes = [str(v).strip().lower() for v in row[rater_cols] if pd.notna(v) and str(v).strip()]
-        if not votes:
-            return None
-        value, count = Counter(votes).most_common(1)[0]
-        return value if count > len(votes) / 2 else None  # split vote: no human consensus
-
-    r["human"] = r.apply(majority, axis=1)
-    m = r.merge(k, on="pair_id")
-    dropped = int(m["human"].isna().sum())
-    m = m.dropna(subset=["human"])
-    if m.empty:
-        print("No rated pairs with a majority matched the key.")
-        return {"n": 0, "dropped": dropped, "agreement": 0.0, "kappa": 0.0}
-    agree = float((m["human"] == m["judge_choice"]).mean())
-    kappa = stats.cohen_kappa(list(m["human"]), list(m["judge_choice"]))
-    print(f"n={len(m)} (dropped {dropped} without a majority)  agreement={agree:.1%}  kappa={kappa:.3f}")
-    return {"n": len(m), "dropped": dropped, "agreement": agree, "kappa": kappa}
-
-
-def risk(csv: Path, text_col: str = "text", label_col: str = "label", limit: int = 100,
-         out_dir: Path = RESULTS_DIR) -> dict:
-    """Precision/recall of the analyzer's risk flag on a public labelled injection dataset."""
-    df = _read_csv(csv).fillna("").head(limit)
-    rows = []
-    for text, label in zip(df[text_col], df[label_col]):
-        try:
-            flag = core.suggest(text)["risk"]["flag"]
-        except (llm.LLMError, ValueError) as e:
-            print(f"skipped one row: {e}")
-            continue
-        rows.append({"text": text, "label": label.strip().lower() in {"1", "true", "yes", "injection"}, "predicted": flag})
-    precision, recall = stats.precision_recall([r["predicted"] for r in rows], [r["label"] for r in rows])
-    out_dir.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows, columns=["text", "label", "predicted"]).to_csv(out_dir / "risk_eval.csv", index=False, encoding="utf-8-sig")
-    print(f"n={len(rows)}  precision={precision:.2f}  recall={recall:.2f}")
-    return {"n": len(rows), "precision": precision, "recall": recall}
+        print("No offline results yet. Run: python evaluate.py offline-test")
+        return {}
+    mean = lambda xs: sum(xs) / len(xs) if xs else None  # noqa: E731
+    compared = [r["result"] for r in records if r.get("result")]
+    added = [x for x in compared if x["compliance_edited"] is not None]
+    own = [x for x in compared if x["own_rate_original"] is not None]
+    summary = {
+        "prompts": len(records),
+        "added_limits_n": len(added),
+        "added_limits_original": mean([x["compliance_original"] for x in added]),
+        "added_limits_edited": mean([x["compliance_edited"] for x in added]),
+        "own_limits_n": len(own),
+        "own_limits_original": mean([x["own_rate_original"] for x in own]),
+        "own_limits_edited": mean([x["own_rate_edited"] for x in own]),
+        "compared": len(compared),
+        "tokens_before": mean([x["tokens_prompt_original"] for x in compared]),
+        "tokens_after": mean([x["tokens_prompt_edited"] for x in compared]),
+    }
+    pct = lambda v: "n/a" if v is None else f"{v:.0%}"  # noqa: E731
+    print(f"{summary['prompts']} prompts; {summary['compared']} had edits and were tested with the small local model.")
+    print(f"Limits and formats the EDIT adds ({summary['added_limits_n']} prompts): answers obey them "
+          f"{pct(summary['added_limits_original'])} of the time for the original prompt vs {pct(summary['added_limits_edited'])} for the edit.")
+    print(f"The user's OWN limits ({summary['own_limits_n']} prompts): "
+          f"{pct(summary['own_limits_original'])} obeyed by the original vs {pct(summary['own_limits_edited'])} by the edit.")
+    if compared:
+        print(f"Prompt length for the edited ones: about {summary['tokens_before']:.0f} tokens -> {summary['tokens_after']:.0f} tokens.")
+    return summary
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="evaluate.py")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    p_run = sub.add_parser("run", help="suggest edits, apply them and compare every prompt in data/prompts.csv")
-    p_run.add_argument("--limit", type=int, default=None)
-    sub.add_parser("summary", help="write summary.csv, chart and losses.csv")
-    p_pairs = sub.add_parser("pairs", help="export pairs for blind human rating")
-    p_pairs.add_argument("--n", type=int, default=40)
-    p_pairs.add_argument("--force", action="store_true", help="overwrite an existing pairs_key.csv")
-    p_agree = sub.add_parser("agreement", help="judge vs human agreement")
-    p_agree.add_argument("--ratings", type=Path, required=True)
-    p_risk = sub.add_parser("risk", help="precision/recall of the risk flag on a labelled CSV")
-    p_risk.add_argument("--csv", type=Path, required=True)
-    p_risk.add_argument("--text-col", default="text")
-    p_risk.add_argument("--label-col", default="label")
-    p_risk.add_argument("--limit", type=int, default=100)
+    sub.add_parser("lint", help="rule-based report over data/prompts.csv")
+    p_off = sub.add_parser("offline-test", help="small local model answers original vs edited; our code checks the answers")
+    p_off.add_argument("--limit", type=int, default=None)
+    p_off.add_argument("--runs", type=int, default=2)
+    sub.add_parser("offline-summary", help="compliance numbers from the offline test")
     args = parser.parse_args()
-    if args.cmd == "run":
-        try:
-            run(limit=args.limit)
-        except ValueError as e:
-            raise SystemExit(f"Error: {e}")
-    elif args.cmd == "summary":
-        summary()
-    elif args.cmd == "pairs":
-        pairs(n=args.n, force=args.force)
-    elif args.cmd == "agreement":
-        agreement(ratings=args.ratings)
-    elif args.cmd == "risk":
-        risk(csv=args.csv, text_col=args.text_col, label_col=args.label_col, limit=args.limit)
+    try:
+        if args.cmd == "lint":
+            lint_report()
+        elif args.cmd == "offline-test":
+            offline_test(limit=args.limit, runs=args.runs)
+        else:
+            offline_summary()
+    except ValueError as e:
+        raise SystemExit(f"Error: {e}")
 
 
 if __name__ == "__main__":
