@@ -1,0 +1,9 @@
+id,domain,source,quality,prompt
+d1,data,dev,bad,"make a graph from this dataset it is about sales in q3 and tell me why it went down"
+d2,code,dev,bad,"fix this error Uncaught TypeError: Cannot read properties of undefined (reading 'map') it is in the react component i think."
+d3,academic,dev,good,"Act as a strict computer science professor grading a 3rd-year undergraduate paper on homomorphic encryption. Review the following text for technical accuracy, clarity, and academic tone. Point out any logical leaps and suggest 3 peer-reviewed papers I should cite to strengthen my argument about GPU acceleration. [Text attached]"
+d4,resume,dev,bad,"make my resume sound better for amazon sde internship. im good at python and made a backend for a website once for [NAME]. make it professional."
+d5,support,dev,bad,"my airtel wifi isnt working i just recharged it why is the light blinking red on the box fix it fast"
+d6,code,dev,good,"Write a strict, single-step execution plan for a reasoning model to refactor the auth.go file. The goal is to implement dual-engine prompt injection detection. Output the plan as a Markdown checklist with exact file targets and verification checkpoints. Do not write the code itself, just the plan."
+d7,data,dev,good,"Write a Pandas script to clean the attached CSV. 1) Drop rows where 'Email' is null. 2) Convert 'PurchaseDate' to datetime. 3) Group by 'Region' to calculate the mean 'OrderValue'. Return only the python code with brief inline comments."
+d8,academic,dev,bad,"write 500 words on prompt engineering for my ds3202 assignment due tomorrow dont use big words and make it sound like a student wrote it."

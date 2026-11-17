@@ -105,7 +105,10 @@ rw = S.get("rw_result")
 if a and rw:
     st.subheader("Improved prompt")
     st.code(rw["improved"], language=None, wrap_lines=True)
-    st.markdown("**What changed**")
+    if not rw["changes"]:
+        st.info("Your prompt already covers everything that matters for this task, so it is left unchanged.")
+    else:
+        st.markdown("**What changed**")
     for c in rw["changes"]:
         st.markdown(f"- {c['change']}: *{c['reason']}*")
     if rw["placeholders"]:

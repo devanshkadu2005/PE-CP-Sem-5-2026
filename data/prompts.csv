@@ -1,3 +1,37 @@
-id,domain,source,prompt
-ex1,academic,example,explain photosynthesis
-ex2,code,example,my python code gives an error fix it
+Domain,Quality,Prompt_Text
+Code,Bad,how do i center a div i tried text-align it doesnt work
+Code,Good,Write a strict single-step execution plan for a reasoning model to refactor this Node.js Express route. The goal is to add JWT validation and rate limiting. Output as a Markdown checklist.
+Code,Bad,fix this error Cannot read properties of undefined (reading length)
+Code,Good,"Explain why my Rust borrow checker is failing here. I am trying to mutate a string inside a loop, but it says cannot borrow as mutable more than once at a time. [CODE]"
+Code,Bad,write a whole operating system in c++
+Code,Good,Act as a Senior DevOps Engineer. I have a Dockerfile that is 2GB in size. Please rewrite it using multi-stage builds to minimize the final image size for a production Node.js application.
+Code,Bad,what is wrong with my css
+Code,Bad,make a website like facebook
+Data,Bad,analyze this csv
+Data,Good,"I have a dataset of customer transactions. Write a SQL query to find the top 5 customers by total spend in Q4 2023, excluding any refunded orders."
+Data,Bad,make a pie chart for my presentation
+Data,Good,"Using matplotlib, write a script to plot a time-series line chart comparing Monthly Active Users for App A and App B over the last 12 months. Use a minimalist style with no grid lines."
+Data,Bad,tell me what this data means
+Data,Good,"Write a pandas script to group this sales dataset by ""Region"" and ""Product Category"", calculate the sum of ""Revenue"", and unstack the results into a pivot table."
+Data,Bad,fix my excel formula it says #REF!
+Resume,Bad,make my resume good for software engineer jobs
+Resume,Good,"Act as a hiring manager for a Data Scientist role. Critique my resume summary section and rewrite it to be more impactful and metric-driven. Current summary: ""Passionate data scientist who loves machine learning and Python."""
+Resume,Bad,write me a cv for [NAME] he works in marketing
+Resume,Good,"I am applying for a Project Manager position. Please rephrase this bullet point to highlight leadership and cross-functional collaboration: ""Talked to different teams to get the project done on time."""
+Resume,Bad,give me a resume template
+Resume,Bad,fix typos in my resume
+Resume,Good,"Format these raw notes about my previous job at [NAME] Inc into 4 professional resume bullet points using the STAR method (Situation, Task, Action, Result)."
+Academic,Bad,write my literature review for me
+Academic,Good,Act as a peer reviewer for an academic journal. Review the attached methodology section of my paper on quantum computing and point out any ambiguities or missing procedural details.
+Academic,Bad,make this essay longer
+Academic,Good,Suggest 5 academic sources (books or peer-reviewed articles) published after 2018 that discuss the impact of social media on adolescent attention spans.
+Academic,Bad,summarize this book in 3 sentences
+Academic,Good,Format this list of references into perfect APA 7th edition style. Ensure all italics and capitalization rules are followed perfectly. [REFERENCES]
+Academic,Bad,do my math homework
+Support,Bad,my iphone is broken
+Support,Good,My Samsung Galaxy S24 is overheating when recording 4k Log video for more than 10 minutes. The battery also drains very fast during this. What are some specific camera settings or cooling methods I can use to prevent this?
+Support,Bad,cant log into my account help
+Support,Good,I am getting a 502 Bad Gateway error when trying to access my WordPress admin dashboard on a DigitalOcean droplet. My site frontend is also down. What are the step-by-step commands I should run via SSH to check if Nginx or PHP-FPM crashed?
+Support,Bad,why is the internet so slow today
+Support,Good,"My broadband connection is completely down. The LOS light on the Nokia router is blinking red. I have already restarted it twice and checked the fiber cable for bends. What exactly does the blinking red LOS light indicate, and what should I tell the technician?"
+Support,Bad,how to fix printer

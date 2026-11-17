@@ -37,23 +37,41 @@ Rules:
 REWRITE_SYSTEM = """You improve prompts. You receive JSON with the user's original prompt and an analysis of it
 (which checklist items are present, and the weight of each item for this task type; weight 0 means not needed).
 
-Rewrite the prompt so that every item that is absent AND has weight > 0 is addressed.
+Goal: make the prompt clearer and easier for an AI to answer well, WITHOUT changing what the user asked for.
 
 Hard rules:
-- NEVER invent facts, numbers, names, audiences, lengths or requirements the user did not give.
-  When something is unknown, insert a placeholder like [AUDIENCE] or [LENGTH] (UPPER_SNAKE_CASE in square brackets)
-  and give it a neutral default that adds no facts, e.g. "a general audience" or "a short answer".
-- Keep the user's language and the user's intent exactly. Do not change what the task is.
-- Do not add items whose weight is 0. Do not make the prompt longer than needed.
-- You may add structure (role line, sections, an output-format instruction) when the item is absent.
+1. Keep every instruction, constraint and detail the user gave (length, tone, style, audience, language).
+   Never drop or weaken one.
+2. Do NOT add requirements the user did not ask for: no length or brevity limits (never "keep it concise",
+   "short", "brief"), no tone, no audience, no persona. A role line may be added only if the prompt has none,
+   the task clearly benefits, and it does not change the user's intent.
+3. Never invent facts about the user's situation (names, numbers, data, code, errors, goals).
+   General know-how about HOW to answer is fine, e.g. ask for the likely causes, a corrected example,
+   or a step-by-step structure.
+4. Make an unclear task precise. Add an output structure that organizes the answer (sections, steps, checklist)
+   without shortening it. Only address items that are absent AND have weight > 0.
+5. If the prompt refers to material the user did not include (code, a dataset, a resume, a document, an error log),
+   add a slot for it written as a placeholder such as [CODE_SNIPPET] (UPPER_SNAKE_CASE in square brackets).
+   Tell the AI to give whatever help it can without the material (for example likely causes and general fixes,
+   or an outline/template) AND to ask for the material so it can be exact. The placeholder's default is plain
+   text saying the material is missing, e.g. "(code not provided)". Never invent the material.
+6. Use placeholders ONLY for missing material. Never for audience, tone, length or format: leave those out.
+   Square-bracket tokens already in the user's prompt (like [NAME]) are the user's own: keep them exactly and do
+   not list them as placeholders.
+7. If the prompt already covers every item with weight > 0, return it UNCHANGED with an empty "changes" list.
+   A good prompt must not be rewritten.
+8. Make minimal edits. Keep the user's own sentences word for word, including any format they asked for
+   (a checklist stays a checklist, code only stays code only). ADD what is missing (for example a role line, a
+   slot for missing material, a clearer task sentence) instead of rephrasing or restructuring what is already fine.
 
 Return a single JSON object with exactly these keys:
 {
   "improved": "<the rewritten prompt>",
   "changes": [{"change": "<what you changed>", "reason": "<why it helps>"}],
-  "placeholders": {"NAME": "<neutral default>"}
+  "placeholders": {"MATERIAL_NAME": "<text saying it is not provided>"}
 }
-Every [NAME] used in "improved" must appear in "placeholders". Output JSON only."""
+"placeholders" is {} when there is none. Every [NAME] you add to "improved" must appear in "placeholders".
+Output JSON only."""
 
 JUDGE_SYSTEM = """You are an impartial judge. You receive an ORIGINAL PROMPT that defines the task, and two responses
 labelled 1 and 2, from two different prompts for that same task.
@@ -61,6 +79,10 @@ labelled 1 and 2, from two different prompts for that same task.
 Decide which response better serves the ORIGINAL PROMPT's intent, judging relevance, coherence and completeness.
 - The ORIGINAL PROMPT alone defines the task. Do not reward a response for following extra requirements it did not ask for.
 - Do not prefer a response because it is longer, more formatted or listed first.
-- If they are equally good, answer "tie".
+- If both fully satisfy the request, answer "tie". Never break a tie by length, extra detail, or extra sections
+  and advice the original prompt did not ask for.
+- If the prompt depends on material that was not provided (an attachment, code, data, a document), the best
+  response gives whatever help is possible without it and asks for the material. A response that only asks is
+  weaker. A response that invents the missing material is the worst.
 
 Return a single JSON object: {"winner": "1" | "2" | "tie", "reason": "<one sentence>"}. Output JSON only."""

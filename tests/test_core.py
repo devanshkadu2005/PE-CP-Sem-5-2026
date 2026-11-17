@@ -189,3 +189,36 @@ def test_compare_default_order_is_the_same_in_every_process(monkeypatch):
     monkeypatch.setattr(core.llm, "chat_json", _fake_json({"winner": "1", "reason": "r"}))
     r = core.compare("fix my code", "better prompt", runs=3)
     assert [x["improved_first"] for x in r["runs"]] == [False, False, True]  # fixed by sha256 seed, not hash()
+
+
+def test_rewrite_keeps_square_bracket_tokens_the_user_wrote(monkeypatch):
+    good = {"improved": "Polish this resume for [NAME].", "changes": [{"change": "c", "reason": "r"}], "placeholders": {}}
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(good))
+    assert core.rewrite("make my resume better for [NAME]", _analysis())["improved"] == "Polish this resume for [NAME]."
+
+
+def test_rewrite_rejects_a_default_that_is_just_the_placeholder_itself(monkeypatch):
+    bad = {"improved": "Fix [CODE_SNIPPET].", "changes": [], "placeholders": {"CODE_SNIPPET": "[CODE_SNIPPET]"}}
+    monkeypatch.setattr(core.llm, "chat_json", _fake_json(bad))
+    with pytest.raises(ValueError):
+        core.rewrite("fix my code", _analysis())
+
+
+def test_rewrite_returns_prompt_unchanged_when_nothing_weighted_is_missing(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("no LLM call expected")
+
+    monkeypatch.setattr(core.llm, "chat_json", boom)
+    everything = _analysis()
+    everything["items"] = {i: {"present": True, "reason": "r"} for i in ALL_ITEMS}
+    assert core.rewrite("  a perfect prompt ", everything) == {"improved": "a perfect prompt", "changes": [], "placeholders": {}}
+
+
+def test_rewrite_ignores_absent_items_that_have_zero_weight(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("no LLM call expected")
+
+    monkeypatch.setattr(core.llm, "chat_json", boom)
+    qa = _analysis(task_type="qa")  # qa: role, output_format, examples have weight 0
+    qa["items"] = {i: {"present": i in ("context", "task", "constraints"), "reason": "r"} for i in ALL_ITEMS}
+    assert core.rewrite("what is the capital of France", qa)["changes"] == []

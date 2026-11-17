@@ -112,3 +112,10 @@ def test_demo_sidebar_ignores_a_truncated_results_line(make_app, monkeypatch, tm
     at, _ = make_app()
     at.toggle(key="demo").set_value(True).run()
     assert not at.exception and at.selectbox(key="example").options == ["explain tides"]
+
+
+def test_unchanged_rewrite_says_so(make_app, monkeypatch):
+    at, _ = make_app()
+    monkeypatch.setattr(core, "rewrite", lambda p, a: {"improved": p, "changes": [], "placeholders": {}})
+    go_to_rewrite(at)
+    assert any("already" in i.value.lower() for i in at.info) and not at.exception

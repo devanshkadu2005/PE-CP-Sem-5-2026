@@ -68,7 +68,7 @@ def analyze(prompt: str) -> dict:
             "rules": rule_checks(prompt), "score": score(task_type, present)}
 
 
-def _validate_rewrite(d: dict) -> None:
+def _validate_rewrite(d: dict, original: str = "") -> None:
     if not isinstance(d.get("improved"), str) or not d["improved"].strip():
         raise ValueError("missing improved prompt")
     changes = d.get("changes")
@@ -83,19 +83,26 @@ def _validate_rewrite(d: dict) -> None:
             raise ValueError(f"placeholder name {name!r} must be UPPER_SNAKE_CASE")
         if not isinstance(default, str) or not default.strip():
             raise ValueError(f"placeholder [{name}] needs a non-empty text default")
+        if default.strip() in (name, f"[{name}]"):
+            raise ValueError(f"placeholder [{name}] default must be real text, not the placeholder itself")
+    own = set(_PLACEHOLDER.findall(original))  # bracket tokens the user wrote (e.g. an anonymized [NAME])
     for name in _PLACEHOLDER.findall(d["improved"]):
-        if name not in placeholders:
+        if name not in placeholders and name not in own:
             raise ValueError(f"placeholder [{name}] has no default")
 
 
 def rewrite(prompt: str, analysis: dict) -> dict:
     prompt = validate_prompt(prompt)
+    weights = config.WEIGHTS.get(analysis["task_type"], config.WEIGHTS["other"])
+    if not any(weights[i] > 0 and not analysis["items"][i]["present"] for i in config.ITEMS):
+        return {"improved": prompt, "changes": [], "placeholders": {}}  # nothing worth fixing: never reword a good prompt
     payload = {
         "prompt": prompt,
         "analysis": {"task_type": analysis["task_type"], "items": analysis["items"],
                      "weights": config.WEIGHTS.get(analysis["task_type"], config.WEIGHTS["other"])},
     }
-    d = llm.chat_json("analyzer", REWRITE_SYSTEM, json.dumps(payload, ensure_ascii=False), _validate_rewrite)
+    d = llm.chat_json("analyzer", REWRITE_SYSTEM, json.dumps(payload, ensure_ascii=False),
+                      lambda d: _validate_rewrite(d, prompt))
     return {"improved": d["improved"], "changes": d["changes"],
             "placeholders": {str(k): str(v) for k, v in d["placeholders"].items()}}
 
