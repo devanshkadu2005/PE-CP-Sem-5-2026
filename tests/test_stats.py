@@ -19,3 +19,11 @@ def test_cohen_kappa_chance():
 
 def test_cohen_kappa_all_same_label_is_one():
     assert stats.cohen_kappa(["1", "1"], ["1", "1"]) == 1.0
+
+
+def test_precision_recall():
+    assert stats.precision_recall([True, True, False, False], [True, False, True, False]) == (0.5, 0.5)
+
+
+def test_precision_recall_zero_denominators():
+    assert stats.precision_recall([False], [False]) == (0.0, 0.0)

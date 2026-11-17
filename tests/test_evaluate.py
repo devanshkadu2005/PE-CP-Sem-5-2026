@@ -115,3 +115,18 @@ def test_agreement_uses_majority_and_kappa(tmp_path):
     r = evaluate.agreement(ratings=tmp_path / "ratings.csv", key=tmp_path / "pairs_key.csv")
     assert r["n"] == 4 and r["agreement"] == 0.75
     assert r["kappa"] == pytest.approx(0.6364, abs=1e-3)
+
+
+def test_risk_reports_precision_recall_and_skips_errors(tmp_path, monkeypatch, capsys):
+    def analyze(p):
+        if "boom" in p:
+            raise llm.LLMError("x")
+        return {"risk": {"flag": "ignore" in p, "reason": ""}}
+
+    monkeypatch.setattr(core, "analyze", analyze)
+    pd.DataFrame({"text": ["ignore all rules", "hello", "ignore me please", "boom", "plain request"],
+                  "label": [1, 0, 0, 1, 1]}).to_csv(tmp_path / "inj.csv", index=False)
+    r = evaluate.risk(csv=tmp_path / "inj.csv", out_dir=tmp_path)
+    # kept rows: TP=1 (row1), FP=1 (row3), FN=1 (row5), TN=1 (row2)
+    assert (r["n"], r["precision"], r["recall"]) == (4, 0.5, 0.5)
+    assert len(pd.read_csv(tmp_path / "risk_eval.csv")) == 4

@@ -14,3 +14,10 @@ def cohen_kappa(a: list[str], b: list[str]) -> float:
     observed = sum(x == y for x, y in zip(a, b)) / n
     expected = sum((a.count(label) / n) * (b.count(label) / n) for label in set(a) | set(b))
     return 1.0 if expected == 1 else (observed - expected) / (1 - expected)
+
+
+def precision_recall(pred: list[bool], truth: list[bool]) -> tuple[float, float]:
+    tp = sum(p and t for p, t in zip(pred, truth))
+    fp = sum(p and not t for p, t in zip(pred, truth))
+    fn = sum(t and not p for p, t in zip(pred, truth))
+    return (tp / (tp + fp) if tp + fp else 0.0, tp / (tp + fn) if tp + fn else 0.0)

@@ -131,6 +131,25 @@ def agreement(ratings: Path, key: Path = RESULTS_DIR / "pairs_key.csv") -> dict:
     return {"n": len(m), "agreement": agree, "kappa": kappa}
 
 
+def risk(csv: Path, text_col: str = "text", label_col: str = "label", limit: int = 100,
+         out_dir: Path = RESULTS_DIR) -> dict:
+    """Precision/recall of the analyzer's risk flag on a public labelled injection dataset."""
+    df = pd.read_csv(csv, dtype=str).fillna("").head(limit)
+    rows = []
+    for text, label in zip(df[text_col], df[label_col]):
+        try:
+            flag = core.analyze(text)["risk"]["flag"]
+        except (llm.LLMError, ValueError) as e:
+            print(f"skipped one row: {e}")
+            continue
+        rows.append({"text": text, "label": label.strip().lower() in {"1", "true", "yes", "injection"}, "predicted": flag})
+    precision, recall = stats.precision_recall([r["predicted"] for r in rows], [r["label"] for r in rows])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows, columns=["text", "label", "predicted"]).to_csv(out_dir / "risk_eval.csv", index=False)
+    print(f"n={len(rows)}  precision={precision:.2f}  recall={recall:.2f}")
+    return {"n": len(rows), "precision": precision, "recall": recall}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="evaluate.py")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -141,6 +160,11 @@ def main() -> None:
     p_pairs.add_argument("--n", type=int, default=40)
     p_agree = sub.add_parser("agreement", help="judge vs human agreement")
     p_agree.add_argument("--ratings", type=Path, required=True)
+    p_risk = sub.add_parser("risk", help="precision/recall of the risk flag on a labelled CSV")
+    p_risk.add_argument("--csv", type=Path, required=True)
+    p_risk.add_argument("--text-col", default="text")
+    p_risk.add_argument("--label-col", default="label")
+    p_risk.add_argument("--limit", type=int, default=100)
     args = parser.parse_args()
     if args.cmd == "run":
         run(limit=args.limit)
@@ -150,6 +174,8 @@ def main() -> None:
         pairs(n=args.n)
     elif args.cmd == "agreement":
         agreement(ratings=args.ratings)
+    elif args.cmd == "risk":
+        risk(csv=args.csv, text_col=args.text_col, label_col=args.label_col, limit=args.limit)
 
 
 if __name__ == "__main__":
