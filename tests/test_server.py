@@ -137,3 +137,25 @@ def test_rejected_posts_get_a_clean_answer_every_time(base):
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req, timeout=10)
         assert e.value.code == 415
+
+
+def test_a_negative_content_length_is_a_400_and_does_not_hang(base):
+    c = http.client.HTTPConnection("127.0.0.1", int(base.rsplit(":", 1)[1]), timeout=5)
+    c.putrequest("POST", "/api/suggest")
+    c.putheader("Content-Type", "application/json")
+    c.putheader("Content-Length", "-1")
+    c.endheaders()
+    assert c.getresponse().status == 400
+    c.close()
+
+
+def test_apply_endpoint_applies_the_chosen_suggestions_to_the_given_text(base):
+    text = "explain tides please\nif x:\n        return 1"
+    sug = [{"id": "a", "kind": "cut", "replacement": "", "start": 14, "end": 20, "position": None},
+           {"id": "b", "kind": "add", "replacement": "You are a tutor.", "start": None, "end": None, "position": "start"}]
+    status, body = call(base, "/api/apply", {"prompt": text, "suggestions": sug})
+    assert status == 200 and json.loads(body)["text"] == "You are a tutor.\nexplain tides\nif x:\n        return 1"
+    only = json.loads(call(base, "/api/apply", {"prompt": text, "suggestions": sug, "ids": ["a"]})[1])["text"]
+    assert only == "explain tides\nif x:\n        return 1"
+    assert call(base, "/api/apply", {"prompt": text, "suggestions": [{"id": "x", "kind": "cut", "replacement": "", "start": 5}]})[0] == 400
+    assert call(base, "/api/apply", {"prompt": text, "suggestions": "nope"})[0] == 400

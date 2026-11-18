@@ -19,10 +19,12 @@ def _post(path: str, body: dict | None = None, timeout: int = 180) -> dict:
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
-    except urllib.error.URLError as e:
-        raise LocalModelError("Ollama is not running. Start it with `ollama serve` (or open the Ollama app) and try again.") from e
+    except urllib.error.HTTPError as e:  # Ollama is up but refused: usually a missing model or too little memory
+        raise LocalModelError(f"Ollama returned an error ({e.code}). Is the model installed, and is there enough free memory?") from e
     except TimeoutError as e:
         raise LocalModelError("The local model took too long to answer.") from e
+    except (urllib.error.URLError, ConnectionError) as e:  # not running, or it dropped the connection
+        raise LocalModelError("Ollama is not running. Start it with `ollama serve` (or open the Ollama app) and try again.") from e
 
 
 def available(model: str = MODEL) -> bool:

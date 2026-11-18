@@ -37,7 +37,22 @@ def api_test(body: dict) -> dict:
     return local.compare(core.validate_prompt(_text(body, "original")), core.validate_prompt(_text(body, "edited")))
 
 
-ROUTES = {"/api/suggest": api_suggest, "/api/technique": api_technique, "/api/test": api_test}
+def api_apply(body: dict) -> dict:
+    """Apply chosen suggestions to the text exactly as it is in the editor (the page re-locates their positions first),
+    so the page has no editing logic of its own to keep in step with core.apply."""
+    suggestions = body.get("suggestions")
+    if not isinstance(suggestions, list):
+        raise ValueError("'suggestions' must be a list.")
+    for s in suggestions:
+        ok = isinstance(s, dict) and all(k in s for k in ("id", "kind", "replacement"))
+        ok = ok and (s["kind"] == "add" or (isinstance(s.get("start"), int) and isinstance(s.get("end"), int)))
+        if not ok:
+            raise ValueError("Each suggestion needs id, kind, replacement and (unless it is an 'add') integer start and end.")
+    ids = body.get("ids")
+    return {"text": core.apply(_text(body, "prompt"), suggestions, set(ids) if isinstance(ids, list) else None)}
+
+
+ROUTES = {"/api/suggest": api_suggest, "/api/technique": api_technique, "/api/test": api_test, "/api/apply": api_apply}
 
 
 def example_prompts() -> list[dict]:
@@ -99,8 +114,8 @@ class Handler(BaseHTTPRequestHandler):
             # Read the body first, always: refusing a request with unread data can reset the connection, and the
             # client would see a network error instead of our answer.
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
-                raise ValueError("Request too large.")
+            if not 0 <= length <= MAX_BODY:
+                raise ValueError("Request too large or malformed.")
             raw = self.rfile.read(length)
             if not self._local_host():
                 return self._json(403, {"error": "Forbidden"})

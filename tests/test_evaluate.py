@@ -150,3 +150,24 @@ def test_offline_summary_reports_both_views(tmp_path):
     assert (s["added_limits_original"], s["added_limits_edited"]) == (0.25, 0.75)
     assert (s["own_limits_n"], s["own_limits_original"], s["own_limits_edited"]) == (1, 1.0, 0.5)
     assert evaluate.offline_summary(tmp_path / "missing.jsonl") == {}
+
+
+def test_lint_report_survives_a_prompt_that_is_emptied_by_its_own_suggestions(tmp_path):
+    path = make_csv(tmp_path, [["a", "code", "bad", "please"], ["b", "code", "good", GOOD[0]]])
+    assert evaluate.lint_report(data=path, out_dir=tmp_path / "out")["n"] >= 1
+
+
+def test_lint_report_also_reports_the_length_baseline_and_where_the_gain_comes_from(tmp_path):
+    r = evaluate.lint_report(data=labelled(tmp_path), out_dir=tmp_path / "out")
+    assert r["separation_by_length"] == 1.0
+    assert set(r) >= {"gain_adds_only", "gain_cuts_replaces"} and r["gain_adds_only"] >= r["gain_cuts_replaces"] - 0.01
+
+
+def test_offline_summary_also_gives_the_per_check_rate_and_counts(tmp_path):
+    ok, bad = {"passed": True}, {"passed": False}
+    res = fake_result(0.5, 1.0)
+    res["runs"] = [{"checks_original": [ok, bad], "checks_edited": [ok, ok]}, {"checks_original": [bad], "checks_edited": [ok]}]
+    out = tmp_path / "off.jsonl"
+    out.write_text(json.dumps({"id": "a", "result": res}) + "\n", encoding="utf-8")
+    s = evaluate.offline_summary(out)
+    assert (s["checks"], s["checks_passed_original"], s["checks_passed_edited"]) == (3, 1, 3)

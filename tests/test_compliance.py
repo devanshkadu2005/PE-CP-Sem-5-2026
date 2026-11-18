@@ -104,3 +104,46 @@ def test_local_compare_also_checks_the_users_own_limits_from_the_original_prompt
 def test_local_compare_without_own_limits_reports_none():
     out = local.compare("say hi", "say hi as JSON", runs=1, ask_fn=lambda p, seed=0: "{}")
     assert out["own_constraints"] == [] and out["own_rate_original"] is None
+
+
+# ---- review fixes ----
+
+def test_negated_formats_are_not_demands():
+    assert not c.constraints_of("Don't use bullet points. Explain tides.")
+    assert not c.constraints_of("Explain it without a table.")
+    assert c.constraints_of("Use a table.")[0]["unit"] == "table"
+
+
+def test_ranges_fewer_than_and_singular_bullet():
+    r35 = c.constraints_of("Give the summary as 3 to 5 bullet points.")
+    assert [(x["kind"], x["value"], x.get("hi")) for x in r35] == [("range", 3, 5)]
+    assert c.check("- a\n- b\n- c\n- d", r35)[0]["passed"] and not c.check("- a\n- b\n- c\n- d\n- e\n- f", r35)[0]["passed"]
+    s23 = c.constraints_of("Write 2-3 sentences.")
+    assert c.check("One. Two.", s23)[0]["passed"] and not c.check("One. Two. Three. Four.", s23)[0]["passed"]
+    assert c.check("word " * 120, c.constraints_of("between 100 and 150 words"))[0]["passed"]
+    fewer = c.constraints_of("answer in fewer than 50 words")
+    assert c.check("word " * 20, fewer)[0]["passed"] and not c.check("word " * 60, fewer)[0]["passed"]
+    assert not c.constraints_of("rephrase this bullet point")
+
+
+def test_sentence_counting_ignores_decimals():
+    assert c.count("sentence", "Pi is 3.14 approx. It works fine.") == 2
+    assert c.count("sentence", "One. Two") == 2 and c.count("sentence", "no terminator") == 1
+
+
+def test_http_and_connection_errors_get_the_right_explanation(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def boom(exc):
+        def _raise(*a, **k):
+            raise exc
+        return _raise
+
+    monkeypatch.undo()  # use the real _post, not the conftest guard
+    monkeypatch.setattr(urllib.request, "urlopen", boom(urllib.error.HTTPError("u", 500, "x", {}, None)))
+    with pytest.raises(local.LocalModelError, match="500"):
+        local._post("/api/tags")
+    monkeypatch.setattr(urllib.request, "urlopen", boom(ConnectionResetError("dropped")))
+    with pytest.raises(local.LocalModelError, match="not running"):
+        local._post("/api/tags")

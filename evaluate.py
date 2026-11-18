@@ -83,16 +83,26 @@ def lint_report(data: Path = DATA, out_dir: Path = RESULTS_DIR) -> dict:
             before = lint.analyze(r["prompt"])
         except ValueError:
             continue
-        improved = core.apply(core.validate_prompt(r["prompt"]), before["suggestions"])
-        after = lint.analyze(improved)
+        prompt, sugg = core.validate_prompt(r["prompt"]), before["suggestions"]
+        try:
+            improved = core.apply(prompt, sugg)
+            after = lint.analyze(improved)
+            # where does the gain come from: the "add" suggestions (role, format...) or the cuts and replacements?
+            adds = lint.analyze(core.apply(prompt, sugg, {x["id"] for x in sugg if x["kind"] == "add"}))["score"]
+            rest = lint.analyze(core.apply(prompt, sugg, {x["id"] for x in sugg if x["kind"] != "add"}))["score"]
+        except ValueError:  # accepting the suggestions emptied the prompt: nothing to compare
+            continue
         for s in before["suggestions"]:
             rule_rows.append({"rule": s["rule"], "principle": s["principle"], "kind": s["kind"], "id": r["id"]})
         records.append({
             "id": r["id"], "domain": r["domain"], "quality": r["quality"], "task_type": before["task_type"],
             "score_before": before["score"], "score_after": after["score"],
+            "score_adds_only": adds, "score_cuts_replaces": rest,
             "tokens_before": before["tokens"], "tokens_after": after["tokens"], "suggestions": len(before["suggestions"]),
             "tokens_saved_by_cuts": sum(s["tokens_saved"] for s in before["suggestions"]),
             "injection_flag": before["risk"]["flag"], "prompt": r["prompt"], "improved": improved})
+    if not records:
+        raise ValueError(f"No usable prompts in {data}.")
     df = pd.DataFrame(records)
     out_dir.mkdir(parents=True, exist_ok=True)
     df.to_csv(out_dir / "lint_report.csv", index=False, encoding="utf-8-sig")
@@ -110,11 +120,16 @@ def lint_report(data: Path = DATA, out_dir: Path = RESULTS_DIR) -> dict:
              .reset_index().sort_values("times", ascending=False)) if rule_rows else pd.DataFrame()
     rules.to_csv(out_dir / "lint_by_rule.csv", index=False, encoding="utf-8-sig")
 
-    separation = None
+    def separate(column):  # share of (good, bad) pairs where the good prompt ranks higher; a tie counts half
+        g_, b_ = df[df["quality"] == "good"][column], df[df["quality"] == "bad"][column]
+        if not len(g_) or not len(b_):
+            return None
+        return sum(1.0 if g > b else 0.5 if g == b else 0.0 for g in g_ for b in b_) / (len(g_) * len(b_))
+
     good, bad = df[df["quality"] == "good"]["score_before"], df[df["quality"] == "bad"]["score_before"]
-    if len(good) and len(bad):  # share of (good, bad) pairs where the good prompt scores higher; a tie counts half
-        wins = sum(1.0 if g > b else 0.5 if g == b else 0.0 for g in good for b in bad)
-        separation = wins / (len(good) * len(bad))
+    separation, by_length = separate("score_before"), separate("tokens_before")
+    gain_adds = float((df["score_adds_only"] - df["score_before"]).mean())
+    gain_rest = float((df["score_cuts_replaces"] - df["score_before"]).mean())
 
     fig, ax = plt.subplots(figsize=(6.5, 4))
     plot = table.loc[[n for n in table.index if n == "all prompts" or "team label" in n], ["score_before", "score_after"]]
@@ -131,10 +146,14 @@ def lint_report(data: Path = DATA, out_dir: Path = RESULTS_DIR) -> dict:
     print(table.to_string())
     if separation is not None:
         print(f"\nThe score ranks a Good prompt above a Bad one in {separation:.0%} of Good/Bad pairs "
-              f"(good mean {good.mean():.1f}, bad mean {bad.mean():.1f}).")
+              f"(good mean {good.mean():.1f}, bad mean {bad.mean():.1f}). For comparison, prompt length alone does so in "
+              f"{by_length:.0%}, so say which is the stronger evidence.")
+    print(f"\nScore gain from accepting only the 'add' suggestions (role, format, example...): {gain_adds:+.2f}; "
+          f"only the cuts and replacements: {gain_rest:+.2f}. The gain is mostly structure the checklist itself rewards.")
     print("\nMost frequent rules:\n" + (rules.head(8).to_string(index=False) if len(rules) else "(none)"))
     return {"n": len(df), "mean_before": float(df["score_before"].mean()), "mean_after": float(df["score_after"].mean()),
-            "separation": separation, "table": table, "rules": rules}
+            "separation": separation, "separation_by_length": by_length, "gain_adds_only": gain_adds,
+            "gain_cuts_replaces": gain_rest, "table": table, "rules": rules}
 
 
 # ---------------------------------------------------------------- offline test (small local model + our checks)
@@ -183,6 +202,9 @@ def offline_summary(out: Path = OFFLINE) -> dict:
         "added_limits_n": len(added),
         "added_limits_original": mean([x["compliance_original"] for x in added]),
         "added_limits_edited": mean([x["compliance_edited"] for x in added]),
+        "checks": sum(len(r["checks_edited"]) for x in compared for r in x["runs"]),
+        "checks_passed_original": sum(c["passed"] for x in compared for r in x["runs"] for c in r["checks_original"]),
+        "checks_passed_edited": sum(c["passed"] for x in compared for r in x["runs"] for c in r["checks_edited"]),
         "own_limits_n": len(own),
         "own_limits_original": mean([x["own_rate_original"] for x in own]),
         "own_limits_edited": mean([x["own_rate_edited"] for x in own]),
@@ -192,8 +214,10 @@ def offline_summary(out: Path = OFFLINE) -> dict:
     }
     pct = lambda v: "n/a" if v is None else f"{v:.0%}"  # noqa: E731
     print(f"{summary['prompts']} prompts; {summary['compared']} had edits and were tested with the small local model.")
-    print(f"Limits and formats the EDIT adds ({summary['added_limits_n']} prompts): answers obey them "
-          f"{pct(summary['added_limits_original'])} of the time for the original prompt vs {pct(summary['added_limits_edited'])} for the edit.")
+    print(f"Limits and formats stated by the edited prompt, which includes the user's own ({summary['added_limits_n']} prompts): "
+          f"answers obey them {pct(summary['added_limits_original'])} of the time for the original vs "
+          f"{pct(summary['added_limits_edited'])} for the edit (per prompt). Per check: "
+          f"{summary['checks_passed_original']}/{summary['checks']} vs {summary['checks_passed_edited']}/{summary['checks']}.")
     print(f"The user's OWN limits ({summary['own_limits_n']} prompts): "
           f"{pct(summary['own_limits_original'])} obeyed by the original vs {pct(summary['own_limits_edited'])} by the edit.")
     if compared:

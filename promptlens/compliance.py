@@ -5,13 +5,15 @@ import json
 import re
 
 UNITS = r"(words?|sentences?|bullets?|points?|lines?|paragraphs?|characters?|chars|steps?|items?)"
-MAX_RE = re.compile(rf"\b(?:under|below|at most|no more than|max(?:imum)?(?: of)?|within|less than|up to|not more than)\s+(\d+)\s*{UNITS}\b", re.I)
+RANGE_RE = re.compile(rf"\b(?:between\s+)?(\d+)\s*(?:-|–|to|and)\s*(\d+)\s*{UNITS}\b", re.I)
+NEGATION_BEFORE = re.compile(r"(?:don'?t|dont|do not|never|without|avoid|no)\b[^.]{0,25}$", re.I)
+MAX_RE = re.compile(rf"\b(?:under|below|at most|no more than|fewer than|max(?:imum)?(?: of)?|within|less than|up to|not more than)\s+(\d+)\s*{UNITS}\b", re.I)
 MIN_RE = re.compile(rf"\b(?:at least|minimum(?: of)?|min|more than|no fewer than)\s+(\d+)\s*{UNITS}\b", re.I)
 EXACT_RE = re.compile(rf"(?<!\w)(?:exactly\s+|about\s+|around\s+)?(\d+)\s*{UNITS}\b", re.I)
 FORMAT_CHECKS = {
     "json": re.compile(r"\b(?:as |in |return |valid )json\b|\bjson (?:only|object|format)\b", re.I),
     "table": re.compile(r"\b(?:as |in |a )table\b|\btable (?:with|format)\b", re.I),
-    "bullets": re.compile(r"\bbullet(?:ed)?(?: points?)?\b|\bbullets\b", re.I),
+    "bullets": re.compile(r"\bbullet(?:ed)? points\b|\bbullets\b|\bbulleted list\b", re.I),
     "numbered": re.compile(r"\bnumbered (?:list|steps)\b", re.I),
     "code_only": re.compile(r"\b(?:only the (?:\w+ )?code|code only|return only (?:the )?(?:\w+ )?code)\b", re.I),
 }
@@ -25,6 +27,9 @@ def _unit(raw: str) -> str:
 def constraints_of(prompt: str) -> list[dict]:
     """Measurable demands found in the prompt text."""
     found, used = [], []
+    for m in RANGE_RE.finditer(prompt):
+        found.append({"kind": "range", "unit": _unit(m.group(3)), "value": int(m.group(1)), "hi": int(m.group(2)), "text": m.group(0)})
+        used.append((m.start(), m.end()))
     for kind, pattern in (("max", MAX_RE), ("min", MIN_RE)):
         for m in pattern.finditer(prompt):
             found.append({"kind": kind, "unit": _unit(m.group(2)), "value": int(m.group(1)), "text": m.group(0)})
@@ -39,8 +44,9 @@ def constraints_of(prompt: str) -> list[dict]:
     counted_bullets = any(f["unit"] == "bullet" for f in found)
     for name, pattern in FORMAT_CHECKS.items():
         m = pattern.search(prompt)
+        if m and NEGATION_BEFORE.search(prompt[:m.start()]):
+            continue  # "don't use bullet points" is the opposite of a demand for bullets
         if m and not (name == "bullets" and counted_bullets):  # "exactly 3 bullet points" is one demand, not two
-
             found.append({"kind": "format", "unit": name, "value": None, "text": m.group(0)})
     return found
 
@@ -61,7 +67,9 @@ def count(unit: str, text: str) -> int:
     if unit == "character":
         return len(text)
     if unit == "sentence":
-        return max(1, len(re.findall(r"[^.!?]+[.!?]", text))) if text else 0
+        # a terminator counts only before whitespace or the end, so "3.14" is not a sentence break
+        n = len(re.findall(r"[.!?]+(?=\s|$)", text)) + (0 if re.search(r"[.!?]\s*$", text) else 1)
+        return n if text else 0
     if unit == "paragraph":
         return len([p for p in re.split(r"\n\s*\n", text) if p.strip()])
     if unit == "line":
@@ -106,7 +114,9 @@ def check(answer: str, constraints: list[dict]) -> list[dict]:
             results.append({"constraint": c["text"], "expected": c["unit"], "actual": actual, "passed": ok})
             continue
         n = count(c["unit"], answer)
-        if c["kind"] == "max":
+        if c["kind"] == "range":
+            ok, expected = c["value"] <= n <= c["hi"], f"{c['value']} to {c['hi']} {c['unit']}s"
+        elif c["kind"] == "max":
             ok, expected = n <= c["value"], f"at most {c['value']} {c['unit']}s"
         elif c["kind"] == "min":
             ok, expected = n >= c["value"], f"at least {c['value']} {c['unit']}s"
