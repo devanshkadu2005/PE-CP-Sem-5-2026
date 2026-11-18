@@ -74,10 +74,11 @@
   .why td { padding: 2px 0; vertical-align: top; } .why td:last-child { text-align: right; white-space: nowrap; padding-left: 10px; font-variant-numeric: tabular-nums; }
   .why .neg { color: var(--fix); }
 
-  .card { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--cut); border-radius: var(--radius); padding: 12px 14px; }
-  .card.fix { border-left-color: var(--fix); } .card.cut { border-left-color: var(--cut); } .card.replace { border-left-color: var(--replace); } .card.add { border-left-color: var(--add); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
   .card-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
   .card-head b { text-transform: uppercase; letter-spacing: .04em; font-size: 12px; }
+  .card-head b::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--cut); }
+  .card.fix b::before { background: var(--fix); } .card.replace b::before { background: var(--replace); } .card.add b::before { background: var(--add); }
   .rule { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   .principle { margin-left: auto; color: var(--muted); font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
   .diff { margin: 8px 0 4px; word-break: break-word; white-space: pre-wrap; }
@@ -188,7 +189,6 @@
   const key = (s) => `${s.kind}|${s.original}|${s.replacement}`;
   const hasReplacement = (s) => s.replacement !== null && s.replacement !== undefined;
   const visible = () => suggestions.filter((s) => !dismissed.has(key(s)));
-  const tidy = (t) => t.replace(/[ \t]{2,}/g, " ").trim();
   const post = async (path, body, signal) => {
     const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
     const data = await res.json();
@@ -359,46 +359,27 @@
     update();
     schedule(true);
   }
-  function accept(id) {
-    const s = suggestions.find((x) => x.id === id);
-    if (!s || !hasReplacement(s)) return;
+  // The page has no editing logic of its own: it re-locates the marks, then the server edits the text (core.apply).
+  async function applyChosen(ids) {
     const text = box.value;
-    let out;
-    if (s.kind === "add") {
-      out = s.position === "start" ? s.replacement + "\n" + text : text.replace(/\s+$/, "") + "\n\n" + s.replacement;
-    } else {
-      const i = locate(s, text);
-      if (i < 0) { suggestions = suggestions.filter((x) => x !== s); hideTip(); update(); return; }
-      out = tidy(text.slice(0, i) + s.replacement + text.slice(i + s.original.length));
-    }
-    suggestions = suggestions.filter((x) => x.id !== id);
-    setText(out);
+    syncPositions();
+    const chosen = visible().filter(hasReplacement);
+    try {
+      const out = await post("/api/apply", { prompt: text, suggestions: chosen, ids });
+      if (box.value !== text) { note("You kept typing while that was applied, so nothing changed. Try again."); return; }
+      const used = new Set(ids || chosen.map((s) => s.id));
+      suggestions = suggestions.filter((s) => !used.has(s.id));
+      setText(out.text);
+    } catch (e) { setStatus(e.message, true); }
   }
+  const accept = (id) => applyChosen([id]);
+  const acceptAll = () => applyChosen(null);
   function dismiss(id) {
     const s = suggestions.find((x) => x.id === id);
     if (s) dismissed.add(key(s));
     suggestions = suggestions.filter((x) => x.id !== id);
     hideTip();
     update();
-  }
-  function acceptAll() {
-    let text = box.value;
-    const spans = [], adds = [];
-    for (const s of visible()) {
-      if (!hasReplacement(s)) continue;
-      if (s.kind === "add") adds.push(s);
-      else { const i = locate(s, text); if (i >= 0) spans.push({ s, i }); }
-    }
-    spans.sort((a, b) => a.i - b.i);
-    const kept = []; let end = -1;
-    for (const x of spans) if (x.i >= end) { kept.push(x); end = x.i + x.s.original.length; }
-    for (const { s, i } of [...kept].reverse()) text = text.slice(0, i) + s.replacement + text.slice(i + s.original.length);
-    if (kept.length) text = tidy(text);
-    for (const s of adds.filter((a) => a.position === "start")) text = s.replacement + "\n" + text;
-    for (const s of adds.filter((a) => a.position === "end")) text = text.replace(/\s+$/, "") + "\n\n" + s.replacement;
-    const used = new Set([...kept.map((k) => k.s.id), ...adds.map((a) => a.id)]);
-    suggestions = suggestions.filter((s) => !used.has(s.id));
-    setText(text);
   }
   $("acceptAll").addEventListener("click", acceptAll);
 
@@ -441,8 +422,10 @@
   // ---------- technique buttons: transformations written in code ----------
   async function runTechnique(name) {
     if (!box.value.trim()) { note("Type a prompt first."); return; }
+    const before = box.value;
     try {
-      const out = await post("/api/technique", { name, prompt: box.value });
+      const out = await post("/api/technique", { name, prompt: before });
+      if (box.value !== before) { note("You kept typing, so that button was not applied. Click it again."); return; }
       if (out.changed) setText(out.text);
       note(out.note);
     } catch (e) { setStatus(e.message, true); }

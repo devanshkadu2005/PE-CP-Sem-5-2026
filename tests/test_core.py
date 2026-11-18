@@ -88,3 +88,10 @@ def test_apply_tidies_only_the_seam_of_an_edit():
     assert core.apply(p, cut(p, "maybe")) == "explain it. Don't be long"
     p = "fix it please\nif x:\n        return 1"
     assert core.apply(p, cut(p, "please")) == "fix it\nif x:\n        return 1"  # indentation elsewhere untouched
+
+
+def test_a_comma_left_dangling_by_a_cut_at_the_end_of_a_line_is_dropped():
+    cut = lambda p, w: [{"id": "c", "kind": "cut", "replacement": "", "start": p.index(w), "end": p.index(w) + len(w),  # noqa: E731
+                         "position": None, "original": w, "principle": "token economy", "reason": "", "source": "rule"}]
+    assert core.apply("explain it, thanks!", cut("explain it, thanks!", "thanks!")) == "explain it"
+    assert core.apply("fix it, please\nnext", cut("fix it, please\nnext", "please")) == "fix it\nnext"

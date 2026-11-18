@@ -42,6 +42,8 @@ def _join(out: str, chunk: str, seam: bool) -> str:
     gap_l = out[len(out.rstrip(" \t")):]
     gap_r = chunk[:len(chunk) - len(chunk.lstrip(" \t"))]
     left, right = out.rstrip(" \t"), chunk.lstrip(" \t")
+    if left and left[-1] in ",;:" and (not right or right[0] == "\n"):
+        left = left[:-1]  # a cut at the end of a line must not leave its comma behind
     if not left or not right:
         return left + right
     if right[0] in ".!?" and left[-1] in ".!?":
