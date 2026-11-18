@@ -81,3 +81,35 @@ def test_restructure_keeps_a_fenced_block_with_a_blank_line_whole():
 
 def test_restructure_does_not_edit_inside_quotes():
     assert '"I think maybe it is good"' in t.restructure('Translate "I think maybe it is good" into Hindi.')["text"]
+
+
+# ---- second review ----
+
+def test_number_steps_leaves_code_and_blank_lines_exactly_as_they_were():
+    p = "Fix the bug and then explain the change.\n\n```python\ndef f(x):\n    if x:\n        return 1\n```"
+    out = t.number_steps(p)["text"]
+    assert out.startswith("Do the following in order:\n1. Fix the bug\n2. Explain the change")
+    assert out.endswith("\n\n```python\ndef f(x):\n    if x:\n        return 1\n```")
+
+
+def test_a_long_single_paragraph_prompt_is_a_task_not_data():
+    p = " ".join(f"Write about topic number {i} for a mid-sized logistics company in a friendly tone." for i in range(6))
+    out = t.restructure(p)["text"]
+    assert "Task:" in out and "Input:" not in out
+
+
+def test_restructure_keeps_list_items_and_tables_on_their_own_lines():
+    out = t.restructure("# Title\n\n- write a summary\n- list the key points\n\n1. Do A.\n2. Do B.")["text"]
+    assert "1. write a summary\n2. list the key points\n3. Do A.\n4. Do B." in out and "# Title" in out
+    tab = t.restructure("Analyze this table:\n| a | b |\n|---|---|\n| 1 | 2 |")["text"]
+    assert "Input:" in tab and "| a | b |\n|---|---|\n| 1 | 2 |" in tab and tab.index("Task:") < tab.index("Input:")
+
+
+def test_restructure_is_not_refused_just_because_the_r17_example_template_is_there():
+    p = "Classify the sentiment of these reviews.\n\nExample:\nInput: [your example input]\nOutput: [the output you want]"
+    assert t.restructure(p)["changed"]
+
+
+def test_an_unclosed_fence_is_data_to_the_end():
+    out = t.restructure("Explain this.\n\n```\ncode here maybe")["text"]
+    assert "```\ncode here maybe" in out

@@ -44,8 +44,13 @@ def _join(out: str, chunk: str, seam: bool) -> str:
     left, right = out.rstrip(" \t"), chunk.lstrip(" \t")
     if left and left[-1] in ",;:" and (not right or right[0] == "\n"):
         left = left[:-1]  # a cut at the end of a line must not leave its comma behind
-    if not left or not right:
-        return left + right
+    if left and right and left[-1] == "(" and right[0] == ")":  # a cut that emptied a bracket
+        l, r = left[:-1].rstrip(" \t"), right[1:].lstrip(" \t")
+        return l + r if not l or not r or r[0] in ",;:.!?\n" else l + " " + r
+    if not left:
+        return right
+    if not right:  # two edits with only spaces between them must not be glued together
+        return left + (" " if (gap_l or gap_r) and not left.endswith("\n") else "")
     if right[0] in ".!?" and left[-1] in ".!?":
         return left + right[1:]
     if right[0] in ",;:.!?" and left[-1] in ",;:":
@@ -71,6 +76,8 @@ def apply(prompt: str, suggestions: list[dict], ids: set[str] | None = None) -> 
             out = _join(out, prompt[pos:s["start"]], seam) + s["replacement"]
             pos, seam = s["end"], True
         text = _join(out, prompt[pos:], seam).strip()
+        if not text:
+            return prompt  # accepting everything must never wipe the prompt
     for s in chosen:
         if s["kind"] == "add" and s["position"] == "start":
             text = s["replacement"] + "\n" + text

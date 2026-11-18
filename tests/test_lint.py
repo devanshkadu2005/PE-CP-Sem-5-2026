@@ -195,3 +195,26 @@ def test_two_findings_on_repeated_words_get_different_ids():
     r = lint.analyze("maybe explain tides, maybe not, explain the moon too please explain it")
     ids = [s["id"] for s in by_rule(r, "R01")]
     assert len(ids) == 2 and len(set(ids)) == 2
+
+
+# ---- second review ----
+
+def test_missing_material_still_fires_when_the_later_paragraph_is_only_more_instructions():
+    assert by_rule(lint.analyze("Summarize this article for me.\n\nKeep it to 3 bullet points please."), "R07")
+
+
+def test_rules_do_not_touch_inline_code_unclosed_fences_or_inch_marks():
+    assert not by_rule(lint.analyze("Use `please` as the variable name"), "R02")
+    assert not by_rule(lint.analyze("```\ncode here maybe"), "R01")
+    assert by_rule(lint.analyze('a 5" screen and maybe a 7" one'), "R01")
+
+
+def test_a_trailing_thanks_does_not_eat_the_sentences_final_period():
+    p = "Translate this into French, thanks."
+    out = core.apply(p, lint.analyze(p)["suggestions"])
+    assert "into French." in out
+
+
+def test_a_long_first_paragraph_is_not_fenced_as_pasted_data():
+    p = " ".join(f"Write about topic number {i} for a mid-sized logistics company in a friendly tone." for i in range(6))
+    assert not by_rule(lint.analyze(p + "\n\nReturn the answer as a table."), "R15")

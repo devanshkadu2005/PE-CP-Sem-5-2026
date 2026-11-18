@@ -22,7 +22,7 @@ FILLER_START = re.compile(r"^(?:please|kindly|can you|could you|would you|i want
                           r"i would like you to)\s+", re.I)
 ROLE_START = re.compile(r"^\s*(?:act as|you are|you're|pretend (?:to be|you are)|behave as|take the role of|"
                         r"imagine you are)\b", re.I)
-FORMAT_RE = re.compile(r"\b(?:json|yaml|csv|xml|markdown|table|bullet(?:ed)?(?: points?)?|bullets|numbered list|"
+FORMAT_RE = re.compile(r"\b(?:json|yaml|csv|xml|markdown|(?:as|in|into|use|a) (?:a |an )?table|table (?:format|with)|bullet(?:ed)?(?: points?)?|bullets|numbered list|"
                        r"checklist|code only|only the code|one sentence|one word|in a list|headings?|outline|"
                        r"fenced|format(?:ted)? as)\b", re.I)
 CONSTRAINT_RE = re.compile(
@@ -34,13 +34,14 @@ EXAMPLE_RE = re.compile(r"\b(?:for example|for instance|e\.g\.|example\s*\d*\s*:
 COT_RE = re.compile(r"\b(?:step[- ]by[- ]step|think (?:it )?through|reason (?:it )?out|show your (?:work|reasoning)|"
                     r"explain your reasoning|chain of thought|let'?s think)\b", re.I)
 CONTEXT_RE = re.compile(r"\b(?:because|so that|i am|i'm|we are|we're|background|context|my |for a |for an |for my )", re.I)
-PROTECTED_RE = re.compile(r'```.*?```|""".*?"""|"[^"\n]{2,200}"', re.S)  # fenced or quoted text: data, never edited
+# fenced (an unclosed fence runs to the end), inline-code or quoted text: data, never edited; 5" is an inch mark, not a quote
+PROTECTED_RE = re.compile(r'```.*?(?:```|\Z)|""".*?(?:"""|\Z)|`[^`\n]+`|(?<!\w)"[^"\n]{2,200}"(?!\w)', re.S)
 UNIT_LIMIT_RE = re.compile(r"\b\d+\s*(?:sentences?|words?|paragraphs?|lines?|pages?)\b", re.I)
 DELIM_RE = re.compile(r'```|"""|<(\w+)>.*?</\1>|^-{3,}$', re.S | re.M)
 
 HEDGE_RE = re.compile(r"\b(?:i think|i guess|i believe|i suppose|maybe|kind of|sort of|probably|not sure but|or something)\b", re.I)
 FILLER_RE = re.compile(r"\b(?:please do it fast|do it fast|fix it fast|asap|as soon as possible|right now|urgent(?:ly)?|"
-                       r"hurry|quickly|thanks in advance|thank you|thanks|hi there|hello team|hello|hey)\b[!.,]*|(?<![a-z])please\b,?", re.I)
+                       r"hurry|quickly|thanks in advance|thank you|thanks|hi there|hello team|hello|hey)\b[!,]*|(?<![a-z])please\b,?", re.I)
 VAGUE_GOAL_RE = re.compile(r"\b(?:make (?:it|this|my \w+) (?:sound )?(?:better|good|nice|professional|perfect|great)|"
                            r"tell me about|talk about|help me with|do something|fix it|fix this|improve it)\b", re.I)
 MATERIAL_RE = re.compile(
@@ -248,7 +249,8 @@ def r07_missing_material(c):
     if not m:
         return []
     paragraphs = re.split(r"\n\s*\n", c["prompt"])
-    if re.search(r":\s*\S", c["prompt"][m.end():]) or any(len(p.strip()) > 20 for p in paragraphs[1:]):
+    more_instructions = lambda p: any({"task", "constraint", "format"} & set(_labels(s["text"])) for s in split_sentences(p))  # noqa: E731
+    if re.search(r":\s*\S", c["prompt"][m.end():]) or any(len(p.strip()) > 20 and not more_instructions(p) for p in paragraphs[1:]):
         return []  # the material follows the instruction
     if re.search(r"\b(?:only|just|return|output|give|produce)\s+(?:\w+\s+){0,2}$", c["prompt"][:m.start()], re.I):
         return []  # "return only the code": the code is the answer, not an input
@@ -340,10 +342,10 @@ def r15_undelimited_data(c):
     if c["parts"]["delimited"]:
         return []
     out, pos = [], 0
-    for para in re.split(r"\n\s*\n", c["prompt"]):
+    for index, para in enumerate(re.split(r"\n\s*\n", c["prompt"])):
         start = c["prompt"].find(para, pos)
         pos = start + len(para)
-        if len(para) > 300 and len(c["prompt"].strip()) > len(para) + 20:
+        if index > 0 and len(para) > 300 and len(c["prompt"].strip()) > len(para) + 20:  # the first paragraph is the instruction
             out.append(_s("R15", "replace", "structure",
                           "Fence pasted text with triple quotes so the AI can tell your data from your instructions.",
                           para, '"""\n' + para.strip() + '\n"""', start, start + len(para)))

@@ -239,7 +239,12 @@
   }
   function renderMirror() {
     const text = box.value;
-    const marks = visible().filter((s) => s.kind !== "add").sort((a, b) => a.start - b.start);
+    // Marks that change the text win over advice-only marks (a whole-sentence "fix" must not hide the cut inside it).
+    const ordered = visible().filter((s) => s.kind !== "add")
+      .sort((a, b) => (hasReplacement(b) - hasReplacement(a)) || a.start - b.start);
+    const marks = [];
+    for (const s of ordered) if (!marks.some((m) => s.start < m.end && m.start < s.end)) marks.push(s);
+    marks.sort((a, b) => a.start - b.start);
     const frag = document.createDocumentFragment();
     let pos = 0;
     for (const s of marks) {

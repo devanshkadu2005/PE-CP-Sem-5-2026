@@ -40,16 +40,25 @@ def api_test(body: dict) -> dict:
 def api_apply(body: dict) -> dict:
     """Apply chosen suggestions to the text exactly as it is in the editor (the page re-locates their positions first),
     so the page has no editing logic of its own to keep in step with core.apply."""
+    prompt = _text(body, "prompt")
+    if not prompt.strip() or len(prompt) > config.MAX_PROMPT_CHARS:
+        raise ValueError(f"The text must be between 1 and {config.MAX_PROMPT_CHARS} characters.")
     suggestions = body.get("suggestions")
-    if not isinstance(suggestions, list):
-        raise ValueError("'suggestions' must be a list.")
+    if not isinstance(suggestions, list) or len(suggestions) > 100:
+        raise ValueError("'suggestions' must be a list of at most 100.")
     for s in suggestions:
-        ok = isinstance(s, dict) and all(k in s for k in ("id", "kind", "replacement"))
-        ok = ok and (s["kind"] == "add" or (isinstance(s.get("start"), int) and isinstance(s.get("end"), int)))
-        if not ok:
-            raise ValueError("Each suggestion needs id, kind, replacement and (unless it is an 'add') integer start and end.")
+        if not (isinstance(s, dict) and isinstance(s.get("id"), str) and s.get("kind") in ("cut", "replace", "fix", "add")
+                and (s.get("replacement") is None or isinstance(s["replacement"], str))):
+            raise ValueError("Each suggestion needs a text id, a kind, and a text (or null) replacement.")
+        if s["kind"] == "add":
+            if s.get("position") not in ("start", "end"):
+                raise ValueError("An 'add' suggestion needs position 'start' or 'end'.")
+        elif not (type(s.get("start")) is int and type(s.get("end")) is int and 0 <= s["start"] <= s["end"] <= len(prompt)):
+            raise ValueError("start and end must be integers with 0 <= start <= end <= the text length.")
     ids = body.get("ids")
-    return {"text": core.apply(_text(body, "prompt"), suggestions, set(ids) if isinstance(ids, list) else None)}
+    if ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
+        raise ValueError("'ids' must be a list of text ids.")
+    return {"text": core.apply(prompt, suggestions, set(ids) if ids is not None else None)}
 
 
 ROUTES = {"/api/suggest": api_suggest, "/api/technique": api_technique, "/api/test": api_test, "/api/apply": api_apply}

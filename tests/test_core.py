@@ -95,3 +95,29 @@ def test_a_comma_left_dangling_by_a_cut_at_the_end_of_a_line_is_dropped():
                          "position": None, "original": w, "principle": "token economy", "reason": "", "source": "rule"}]
     assert core.apply("explain it, thanks!", cut("explain it, thanks!", "thanks!")) == "explain it"
     assert core.apply("fix it, please\nnext", cut("fix it, please\nnext", "please")) == "fix it\nnext"
+
+
+# ---- second review ----
+
+def _edit(p, old, new):
+    i = p.index(old)
+    return {"id": old, "kind": "replace", "replacement": new, "start": i, "end": i + len(old), "position": None,
+            "original": old, "principle": "structure", "reason": "", "source": "rule"}
+
+
+def test_adjacent_edits_keep_the_space_between_them():
+    p = "ab cd ef"
+    assert core.apply(p, [_edit(p, "ab", "AB"), _edit(p, "cd", "CD")]) == "AB CD ef"
+    q = "MAKE SURE you explain tides"
+    from promptlens import lint
+    assert core.apply(q, lint.analyze(q)["suggestions"]).split("\n")[-1].startswith("Make Sure you")
+
+
+def test_accepting_everything_never_empties_the_prompt():
+    p = "hello"
+    assert core.apply(p, [{"id": "c", "kind": "cut", "replacement": "", "start": 0, "end": 5, "position": None}]) == "hello"
+
+
+def test_a_cut_inside_parentheses_leaves_no_empty_brackets():
+    p = "fix it (please) now"
+    assert core.apply(p, [{"id": "c", "kind": "cut", "replacement": "", "start": 8, "end": 14, "position": None}]) == "fix it now"

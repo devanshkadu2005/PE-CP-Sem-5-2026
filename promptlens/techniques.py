@@ -14,8 +14,9 @@ FORMATS = {
     "bullets": "Give the answer as bullet points, one idea per bullet.",
     "steps": "Give the answer as numbered steps in the order they should be done.",
 }
-FENCE_RE = re.compile(r'```.*?```|""".*?"""', re.S)
-HEADER_RE = re.compile(r"^(?:Role|Context|Task|Constraints|Output format|Examples|Input):", re.M)
+FENCE_RE = re.compile(r'```.*?(?:```|\Z)|""".*?(?:"""|\Z)', re.S)  # an unclosed fence runs to the end
+TABLE_RE = re.compile(r"(?:^[ \t]*\|.*\|[ \t]*(?:\n|$))+", re.M)
+HEADER_RE = re.compile(r"^(Role|Context|Task|Constraints|Output format|Examples|Input):", re.M)
 _SPLIT = re.compile(r"\s+(?:and then|and also|then|also|and)\s+(?=(?:" + "|".join(sorted(lint.COMMAND_VERBS)) + r")\b)", re.I)
 
 
@@ -77,38 +78,47 @@ def delimit(prompt: str) -> dict:
 
 
 def number_steps(prompt: str) -> dict:
-    """Turn 'do A and then B' into a numbered list so each task gets done."""
+    """Turn 'do A and then B' into a numbered list so each task gets done. Only the split sentences change: code,
+    fences, indentation and blank lines stay exactly as written."""
     prompt = core.validate_prompt(prompt)
-    out, changed = [], False
+    fences = [(m.start(), m.end()) for m in FENCE_RE.finditer(prompt)]
+    edits = []
     for s in lint.split_sentences(prompt):
+        if any(a <= s["start"] < b for a, b in fences):
+            continue
         pieces = _SPLIT.split(s["text"].rstrip(".!? "))
         if len(pieces) > 1:
-            changed = True
-            out.append("Do the following in order:\n" + "\n".join(f"{i}. {p[0].upper() + p[1:]}" for i, p in enumerate(pieces, 1)))
-        else:
-            out.append(s["text"])
-    text = "\n".join(out) if changed else prompt
-    return _result(text, prompt, "Task decomposition: one numbered step per task." if changed else "No sentence asks for two things at once.")
+            numbered = "\n".join(f"{i}. {p[0].upper() + p[1:]}" for i, p in enumerate(pieces, 1))
+            edits.append((s["start"], s["end"], "Do the following in order:\n" + numbered))
+    text = prompt
+    for start, end, new in reversed(edits):
+        text = text[:start] + new + text[end:]
+    return _result(text, prompt, "Task decomposition: one numbered step per task." if edits else "No sentence asks for two things at once.")
 
 
 def restructure(prompt: str) -> dict:
     """The prompt formatter: clean filler, then rebuild in a proven order: Role, Context, Task, Constraints, Output format, Examples, Input."""
     prompt = core.validate_prompt(prompt)
-    if HEADER_RE.search(prompt):  # already in the Role/Context/Task/... layout: restructuring twice must not nest it
+    heads = set(HEADER_RE.findall(prompt))
+    if "Task" in heads or len(heads) >= 2:  # already in the Role/Context/Task/... layout: restructuring twice must not nest it
         return _result(prompt, prompt, "The prompt is already structured.")
     cuts = [s for s in lint.analyze(prompt)["suggestions"] if s["kind"] == "cut"]
     cleaned = core.apply(prompt, cuts) if cuts else prompt
-    blocks = FENCE_RE.findall(cleaned)  # fenced data first, so a blank line inside it cannot split it
-    paragraphs = [p for p in re.split(r"\n\s*\n", FENCE_RE.sub("\n\n", cleaned)) if p.strip()]
-    data = blocks + [p for p in paragraphs if len(p) > 300]
-    instructions = " ".join(p.strip() for p in paragraphs if p not in data)
+    blocks = FENCE_RE.findall(cleaned)  # fenced data and tables first, so a blank line inside cannot split them
+    rest = FENCE_RE.sub("\n\n", cleaned)
+    tables = [t.strip("\n") for t in TABLE_RE.findall(rest) if t.strip()]
+    paragraphs = [p for p in re.split(r"\n\s*\n", TABLE_RE.sub("\n\n", rest)) if p.strip()]
+    # a long LATER paragraph is pasted data; the first paragraph is the instruction, however long
+    data = blocks + tables + [p for i, p in enumerate(paragraphs) if i > 0 and len(p) > 300]
+    instructions = "\n".join(p.strip() for p in paragraphs if p not in data)
     sections = {"Role": [], "Context": [], "Task": [], "Constraints": [], "Output format": [], "Examples": []}
     sentences = lint.split_sentences(instructions)
     for i, s in enumerate(sentences):
         if s["text"].endswith(":") and i + 1 < len(sentences) and lint.LIST_ITEM.match(sentences[i + 1]["text"]):
             continue  # "Do the following in order:" only introduces a list; the numbering says it already
+        is_item = bool(lint.LIST_ITEM.match(s["text"]))
         s = {**s, "text": re.sub(r"^\s*(?:\d+[.)]|[-*•])\s+", "", s["text"])}  # restructure numbers items itself
-        labels = set(lint._labels(s["text"]))
+        labels = set(lint._labels(s["text"])) or ({"task"} if is_item else set())  # an unlabelled list item is a step
         for label, section in (("role", "Role"), ("example", "Examples"), ("format", "Output format"),
                                ("task", "Task"), ("constraint", "Constraints")):
             if label in labels:

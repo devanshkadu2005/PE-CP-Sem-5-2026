@@ -159,3 +159,17 @@ def test_apply_endpoint_applies_the_chosen_suggestions_to_the_given_text(base):
     assert only == "explain tides\nif x:\n        return 1"
     assert call(base, "/api/apply", {"prompt": text, "suggestions": [{"id": "x", "kind": "cut", "replacement": "", "start": 5}]})[0] == 400
     assert call(base, "/api/apply", {"prompt": text, "suggestions": "nope"})[0] == 400
+
+
+@pytest.mark.parametrize("body", [
+    {"prompt": "Write a poem please", "suggestions": [{"id": "a", "kind": "cut", "replacement": "", "start": 10, "end": 3}]},
+    {"prompt": "Write a poem please", "suggestions": [{"id": "a", "kind": "cut", "replacement": "", "start": 0, "end": 999}]},
+    {"prompt": "Write a poem please", "suggestions": [{"id": "a", "kind": "cut", "replacement": "", "start": True, "end": 3}]},
+    {"prompt": "Write a poem please", "suggestions": [{"id": "a", "kind": "replace", "replacement": 5, "start": 0, "end": 3}]},
+    {"prompt": "Write a poem please", "suggestions": [{"id": "a", "kind": "add", "replacement": "x"}]},
+    {"prompt": "Write a poem please", "suggestions": [], "ids": "a"},
+    {"prompt": "   ", "suggestions": []},
+    {"prompt": "x" * 5000, "suggestions": []},
+])
+def test_apply_rejects_bad_input_with_a_400_not_garbage(base, body):
+    assert call(base, "/api/apply", body)[0] == 400

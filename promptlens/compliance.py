@@ -5,8 +5,8 @@ import json
 import re
 
 UNITS = r"(words?|sentences?|bullets?|points?|lines?|paragraphs?|characters?|chars|steps?|items?)"
-RANGE_RE = re.compile(rf"\b(?:between\s+)?(\d+)\s*(?:-|–|to|and)\s*(\d+)\s*{UNITS}\b", re.I)
-NEGATION_BEFORE = re.compile(r"(?:don'?t|dont|do not|never|without|avoid|no)\b[^.]{0,25}$", re.I)
+RANGE_RE = re.compile(rf"\b(?:between\s+(\d+)\s+and\s+(\d+)|(\d+)\s*(?:-|–|to)\s*(\d+))\s*{UNITS}\b", re.I)
+NEGATION_BEFORE = re.compile(r"\b(?:don'?t|dont|do not|never|without|avoid|no)\b[^.,;:!?]{0,25}$", re.I)
 MAX_RE = re.compile(rf"\b(?:under|below|at most|no more than|fewer than|max(?:imum)?(?: of)?|within|less than|up to|not more than)\s+(\d+)\s*{UNITS}\b", re.I)
 MIN_RE = re.compile(rf"\b(?:at least|minimum(?: of)?|min|more than|no fewer than)\s+(\d+)\s*{UNITS}\b", re.I)
 EXACT_RE = re.compile(rf"(?<!\w)(?:exactly\s+|about\s+|around\s+)?(\d+)\s*{UNITS}\b", re.I)
@@ -28,7 +28,8 @@ def constraints_of(prompt: str) -> list[dict]:
     """Measurable demands found in the prompt text."""
     found, used = [], []
     for m in RANGE_RE.finditer(prompt):
-        found.append({"kind": "range", "unit": _unit(m.group(3)), "value": int(m.group(1)), "hi": int(m.group(2)), "text": m.group(0)})
+        lo, hi = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        found.append({"kind": "range", "unit": _unit(m.group(5)), "value": int(lo), "hi": int(hi), "text": m.group(0)})
         used.append((m.start(), m.end()))
     for kind, pattern in (("max", MAX_RE), ("min", MIN_RE)):
         for m in pattern.finditer(prompt):
@@ -67,9 +68,16 @@ def count(unit: str, text: str) -> int:
     if unit == "character":
         return len(text)
     if unit == "sentence":
-        # a terminator counts only before whitespace or the end, so "3.14" is not a sentence break
-        n = len(re.findall(r"[.!?]+(?=\s|$)", text)) + (0 if re.search(r"[.!?]\s*$", text) else 1)
-        return n if text else 0
+        # each list line is one sentence; in prose a terminator counts only before whitespace or the end
+        # ("3.14" and "Dr. Smith" are not sentence breaks)
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        items = [ln for ln in lines if re.match(r"\s*(?:\d+[.)]|[-*•])\s+", ln)]
+        prose = " ".join(ln.strip() for ln in lines if ln not in items)
+        n = len(items)
+        if prose:
+            n += len(re.findall(r"(?<!\bDr)(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\be\.g)(?<!\bi\.e)[.!?]+(?=\s|$)", prose))
+            n += 0 if re.search(r"[.!?]\s*$", prose) else 1
+        return n
     if unit == "paragraph":
         return len([p for p in re.split(r"\n\s*\n", text) if p.strip()])
     if unit == "line":

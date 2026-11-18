@@ -147,3 +147,22 @@ def test_http_and_connection_errors_get_the_right_explanation(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", boom(ConnectionResetError("dropped")))
     with pytest.raises(local.LocalModelError, match="not running"):
         local._post("/api/tags")
+
+
+# ---- second review ----
+
+def test_and_is_a_range_separator_only_after_between():
+    assert not [x for x in c.constraints_of("Use Python 3 and 5 steps") if x["kind"] == "range"]
+    assert [x["kind"] for x in c.constraints_of("between 3 and 5 bullets")] == ["range"]
+
+
+def test_negation_does_not_reach_across_commas_or_live_inside_words():
+    assert c.constraints_of("Do not worry, give a table")[0]["unit"] == "table"
+    assert c.constraints_of("No need for an intro; answer as JSON")[0]["unit"] == "json"
+    assert c.constraints_of("Play the piano, then present it as a table")[0]["unit"] == "table"
+
+
+def test_sentence_count_handles_lists_and_abbreviations():
+    assert c.count("sentence", "1. Do x\n2. Do y") == 2
+    assert c.count("sentence", "- one\n- two\n- three") == 3
+    assert c.count("sentence", "Dr. Smith went home. He slept.") == 2

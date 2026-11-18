@@ -62,7 +62,7 @@ Outputs go to `results/`. `data/prompts.csv` holds the team's prompts (`Domain, 
 `Quality` is the team's own Good/Bad label, used only to check that the score agrees with human judgement.
 
 **Read the numbers honestly (the independent review found these, and we agree):**
-- The lint score ranks a team-labelled Good prompt above a Bad one in about 88% of pairs, but **prompt length alone
+- The lint score ranks a team-labelled Good prompt above a Bad one in about 87% of pairs, but **prompt length alone
   does so in 100%**, because the Good prompts are longer. The score is evidence that the rules agree with human
   labels, not proof that they beat a length counter.
 - Accepting every suggestion lifts the mean score by about 2.2 points, and nearly all of that comes from the "add"
