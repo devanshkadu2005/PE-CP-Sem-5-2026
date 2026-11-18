@@ -14,6 +14,7 @@ FORMATS = {
     "bullets": "Give the answer as bullet points, one idea per bullet.",
     "steps": "Give the answer as numbered steps in the order they should be done.",
 }
+FENCE_RE = re.compile(r'```.*?```|""".*?"""', re.S)
 HEADER_RE = re.compile(r"^(?:Role|Context|Task|Constraints|Output format|Examples|Input):", re.M)
 _SPLIT = re.compile(r"\s+(?:and then|and also|then|also|and)\s+(?=(?:" + "|".join(sorted(lint.COMMAND_VERBS)) + r")\b)", re.I)
 
@@ -93,12 +94,13 @@ def number_steps(prompt: str) -> dict:
 def restructure(prompt: str) -> dict:
     """The prompt formatter: clean filler, then rebuild in a proven order: Role, Context, Task, Constraints, Output format, Examples, Input."""
     prompt = core.validate_prompt(prompt)
-    if len(HEADER_RE.findall(prompt)) >= 2:  # already in the Role/Context/Task/... layout: restructuring twice must not nest it
+    if HEADER_RE.search(prompt):  # already in the Role/Context/Task/... layout: restructuring twice must not nest it
         return _result(prompt, prompt, "The prompt is already structured.")
     cuts = [s for s in lint.analyze(prompt)["suggestions"] if s["kind"] == "cut"]
     cleaned = core.apply(prompt, cuts) if cuts else prompt
-    paragraphs = [p for p in re.split(r"\n\s*\n", cleaned) if p.strip()]
-    data = [p for p in paragraphs if "```" in p or '"""' in p or len(p) > 300]
+    blocks = FENCE_RE.findall(cleaned)  # fenced data first, so a blank line inside it cannot split it
+    paragraphs = [p for p in re.split(r"\n\s*\n", FENCE_RE.sub("\n\n", cleaned)) if p.strip()]
+    data = blocks + [p for p in paragraphs if len(p) > 300]
     instructions = " ".join(p.strip() for p in paragraphs if p not in data)
     sections = {"Role": [], "Context": [], "Task": [], "Constraints": [], "Output format": [], "Examples": []}
     sentences = lint.split_sentences(instructions)

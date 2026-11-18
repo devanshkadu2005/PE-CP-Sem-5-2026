@@ -34,11 +34,13 @@ EXAMPLE_RE = re.compile(r"\b(?:for example|for instance|e\.g\.|example\s*\d*\s*:
 COT_RE = re.compile(r"\b(?:step[- ]by[- ]step|think (?:it )?through|reason (?:it )?out|show your (?:work|reasoning)|"
                     r"explain your reasoning|chain of thought|let'?s think)\b", re.I)
 CONTEXT_RE = re.compile(r"\b(?:because|so that|i am|i'm|we are|we're|background|context|my |for a |for an |for my )", re.I)
+PROTECTED_RE = re.compile(r'```.*?```|""".*?"""|"[^"\n]{2,200}"', re.S)  # fenced or quoted text: data, never edited
+UNIT_LIMIT_RE = re.compile(r"\b\d+\s*(?:sentences?|words?|paragraphs?|lines?|pages?)\b", re.I)
 DELIM_RE = re.compile(r'```|"""|<(\w+)>.*?</\1>|^-{3,}$', re.S | re.M)
 
 HEDGE_RE = re.compile(r"\b(?:i think|i guess|i believe|i suppose|maybe|kind of|sort of|probably|not sure but|or something)\b", re.I)
 FILLER_RE = re.compile(r"\b(?:please do it fast|do it fast|fix it fast|asap|as soon as possible|right now|urgent(?:ly)?|"
-                       r"hurry|quickly|thanks in advance|thank you|thanks|hi there|hello team|hello|hey)\b|(?<![a-z])please\b,?", re.I)
+                       r"hurry|quickly|thanks in advance|thank you|thanks|hi there|hello team|hello|hey)\b[!.,]*|(?<![a-z])please\b,?", re.I)
 VAGUE_GOAL_RE = re.compile(r"\b(?:make (?:it|this|my \w+) (?:sound )?(?:better|good|nice|professional|perfect|great)|"
                            r"tell me about|talk about|help me with|do something|fix it|fix this|improve it)\b", re.I)
 MATERIAL_RE = re.compile(
@@ -245,25 +247,35 @@ def r07_missing_material(c):
     m = MATERIAL_RE.search(c["prompt"])
     if not m:
         return []
+    paragraphs = re.split(r"\n\s*\n", c["prompt"])
+    if re.search(r":\s*\S", c["prompt"][m.end():]) or any(len(p.strip()) > 20 for p in paragraphs[1:]):
+        return []  # the material follows the instruction
+    if re.search(r"\b(?:only|just|return|output|give|produce)\s+(?:\w+\s+){0,2}$", c["prompt"][:m.start()], re.I):
+        return []  # "return only the code": the code is the answer, not an input
     noun = (m.group(1) or "the material").lower()
     return [_s("R07", "add", "missing material",
                f"The prompt refers to '{m.group(0)}' but does not include it. Paste the {noun} here, or the AI can only guess.",
                "", None, None, None, "end")]
 
 
+def _domain(c):
+    """The sub-domain, except that writing a blog post about an order is not customer support."""
+    return None if (c["subdomain"] == "support" and c["task_type"] == "creative") else c["subdomain"]
+
+
 def r08_role(c):
     if c["parts"]["has"]["role"] or c["parts"]["words"] < 6:
         return []
-    role = ROLE_BY_DOMAIN.get(c["subdomain"]) or ROLE_BY_TASK.get(c["task_type"])
+    role = ROLE_BY_DOMAIN.get(_domain(c)) or ROLE_BY_TASK.get(c["task_type"])
     if not role:
         return []
     return [_s("R08", "add", "role", "A role tells the AI which expertise and register to use.", "", role, None, None, "start")]
 
 
 def r09_format(c):
-    if c["parts"]["has"]["output_format"]:
-        return []
-    fmt = FORMAT_BY_DOMAIN.get(c["subdomain"]) or FORMAT_BY_TASK.get(c["task_type"])
+    if c["parts"]["has"]["output_format"] or UNIT_LIMIT_RE.search(c["prompt"]):
+        return []  # a sentence/word/paragraph limit already shapes the answer: bullets would contradict it
+    fmt = FORMAT_BY_DOMAIN.get(_domain(c)) or FORMAT_BY_TASK.get(c["task_type"])
     if not fmt:
         return []
     return [_s("R09", "add", "output format", "Without an output format the AI chooses one. Say what shape you want.",
@@ -293,15 +305,31 @@ def r11_contradictions(c):
 
 
 def r12_shouting(c):
-    found = _spans("R12", SHOUT_RE, c["prompt"], "replace", "structure",
-                   "ALL CAPS shouting does not make an instruction stronger. Use plain case, and put a rule on its own line.")
-    return [{**f, "replacement": f["original"].capitalize()} for f in found if f["original"] not in ACRONYM_OK]
+    """A run of 2+ ALL-CAPS words in prose ("MAKE SURE"). A single capitalised word (STAR, SQL), a [BRACKET] token or a
+    code task is not shouting."""
+    if c["task_type"] == "code":
+        return []
+    brackets = [(m.start(), m.end()) for m in re.finditer(r"\[[^\]]*\]", c["prompt"])]
+    words = [m for m in SHOUT_RE.finditer(c["prompt"]) if m.group(0) not in ACRONYM_OK
+             and not any(a <= m.start() < b for a, b in brackets)]
+    runs, run = [], []
+    for m in words:
+        if run and c["prompt"][run[-1].end():m.start()] != " ":
+            runs.append(run)
+            run = []
+        run.append(m)
+    runs.append(run)
+    why = "ALL CAPS shouting does not make an instruction stronger. Use plain case, and put a rule on its own line."
+    return [_s("R12", "replace", "structure", why, m.group(0), m.group(0).capitalize(), m.start(), m.end())
+            for run in runs if len(run) >= 2 for m in run]
 
 
 def r13_repeats(c):
     seen, out = set(), []
     for s in c["parts"]["sentences"]:
         key = re.sub(r"\W+", " ", s["text"].lower()).strip()
+        if re.match(r"```|\"\"\"|[\w ]{1,20}:\s", s["text"]):
+            continue  # fence lines and "Label: value" data rows legitimately repeat
         if key in seen:
             out.append(_s("R13", "cut", "token economy", "This sentence repeats an earlier one.", s["text"], "", s["start"], s["end"]))
         seen.add(key)
@@ -343,8 +371,9 @@ def r18_reasoning(c):
                "", "Think through the problem step by step before giving your answer.", None, None, "end")]
 
 
-RULES = [r01_hedges, r02_filler, r03_vague_goals, r04_vague_words, r05_negatives, r06_multi_task, r07_missing_material,
-         r08_role, r09_format, r10_constraints, r11_contradictions, r12_shouting, r13_repeats, r15_undelimited_data,
+# r15 first: a long pasted paragraph is fenced as a whole, and nothing inside it is edited
+RULES = [r15_undelimited_data, r01_hedges, r02_filler, r03_vague_goals, r04_vague_words, r05_negatives, r06_multi_task,
+         r07_missing_material, r08_role, r09_format, r10_constraints, r11_contradictions, r12_shouting, r13_repeats,
          r16_too_short, r17_examples, r18_reasoning]
 
 
@@ -374,19 +403,25 @@ def analyze(prompt: str) -> dict:
     task_type, subdomain = classify(prompt)
     ctx = {"prompt": prompt, "parts": parts, "task_type": task_type, "subdomain": subdomain}
 
+    protected = [(m.start(), m.end()) for m in PROTECTED_RE.finditer(prompt)]  # pasted data is not an instruction
     found, taken = [], []
     for rule in RULES:
         for f in rule(ctx):
-            if f["start"] is not None:  # an earlier (more specific) rule owns overlapping words
-                if any(f["start"] < e and s < f["end"] for s, e in taken):
+            if f["start"] is not None:
+                if any(a <= f["start"] and f["end"] <= b for a, b in protected):
                     continue
-                taken.append((f["start"], f["end"]))
+                if f["replacement"] is not None:  # an earlier edit owns overlapping words; advice marks may overlap
+                    if any(f["start"] < e and s < f["end"] for s, e in taken):
+                        continue
+                    taken.append((f["start"], f["end"]))
+                if f["rule"] == "R15":
+                    protected.append((f["start"], f["end"]))  # a pasted paragraph is data: nothing inside it is marked
             found.append(f)
     risk = injection_risk(prompt)
 
     suggestions = []
     for f in found[:MAX_SUGGESTIONS]:
-        key = f"{f['kind']}|{f['original']}|{f['replacement']}|{f['position']}|{f['rule']}"
+        key = f"{f['kind']}|{f['original']}|{f['replacement']}|{f['position']}|{f['rule']}|{f['start']}"
         suggestions.append({**f, "id": hashlib.sha1(key.encode()).hexdigest()[:10], "source": "rule",
                             "tokens_saved": estimate_tokens(f["original"]) if f["kind"] == "cut" else 0})
 

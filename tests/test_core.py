@@ -77,3 +77,14 @@ def test_apply_ignores_advice_only_suggestions():
 
 def test_apply_without_suggestions_leaves_the_text_alone():
     assert core.apply("keep  the   spacing", []) == "keep  the   spacing"
+
+
+def test_apply_tidies_only_the_seam_of_an_edit():
+    cut = lambda p, w: [{"id": "c", "kind": "cut", "replacement": "", "start": p.index(w), "end": p.index(w) + len(w),  # noqa: E731
+                         "position": None, "original": w, "principle": "token economy", "reason": "", "source": "rule"}]
+    p = "SELECT * FROM t WHERE age > 30. Please hurry."
+    assert core.apply(p, cut(p, "Please hurry")) == "SELECT * FROM t WHERE age > 30."
+    p = "explain it, maybe. Don't be long"
+    assert core.apply(p, cut(p, "maybe")) == "explain it. Don't be long"
+    p = "fix it please\nif x:\n        return 1"
+    assert core.apply(p, cut(p, "please")) == "fix it\nif x:\n        return 1"  # indentation elsewhere untouched

@@ -67,3 +67,17 @@ def test_numbering_the_tasks_then_restructuring_keeps_the_numbered_steps():
     stepped = t.number_steps("Write a recipe for pasta and then tell me how long it takes")["text"]
     out = t.restructure(stepped)["text"]
     assert "1. Write a recipe for pasta" in out and "2. Tell me how long it takes" in out and "1. 2." not in out
+
+
+def test_restructure_twice_on_a_single_section_prompt_changes_nothing_more():
+    once = t.restructure("Explain gravity.")["text"]
+    assert t.restructure(once)["text"] == once and once.count("Task:") == 1
+
+
+def test_restructure_keeps_a_fenced_block_with_a_blank_line_whole():
+    out = t.restructure("Please summarize the text below.\n\n```\nline one\n\nline two\n```\n\nThanks!")["text"]
+    assert "```\nline one\n\nline two\n```" in out and out.index("Task:") < out.index("Input:")
+
+
+def test_restructure_does_not_edit_inside_quotes():
+    assert '"I think maybe it is good"' in t.restructure('Translate "I think maybe it is good" into Hindi.')["text"]

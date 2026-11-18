@@ -34,6 +34,25 @@ def score(task_type: str, present: dict[str, bool]) -> float:
 
 
 
+def _join(out: str, chunk: str, seam: bool) -> str:
+    """Append the text after an edit. Only the join is tidied (double spaces, a space before punctuation, doubled
+    punctuation), so indentation and spacing everywhere else, including pasted code, stay exactly as written."""
+    if not seam:
+        return out + chunk
+    gap_l = out[len(out.rstrip(" \t")):]
+    gap_r = chunk[:len(chunk) - len(chunk.lstrip(" \t"))]
+    left, right = out.rstrip(" \t"), chunk.lstrip(" \t")
+    if not left or not right:
+        return left + right
+    if right[0] in ".!?" and left[-1] in ".!?":
+        return left + right[1:]
+    if right[0] in ",;:.!?" and left[-1] in ",;:":
+        return left[:-1] + right
+    if right[0] in ",;:.!?" or right[0] == "\n" or left[-1] == "\n":
+        return left + right
+    return left + (" " if gap_l or gap_r else "") + right
+
+
 def apply(prompt: str, suggestions: list[dict], ids: set[str] | None = None) -> str:
     """Apply chosen suggestions (all that have a replacement when ids is None). Advice-only ones are skipped; a span
     that overlaps an earlier one is skipped so the text is never garbled."""
@@ -44,10 +63,12 @@ def apply(prompt: str, suggestions: list[dict], ids: set[str] | None = None) -> 
             spans.append(s)
             last_end = s["end"]
     text = prompt
-    for s in reversed(spans):  # right to left keeps earlier offsets valid
-        text = text[:s["start"]] + s["replacement"] + text[s["end"]:]
     if spans:
-        text = re.sub(r"[ \t]{2,}", " ", text).strip()  # cuts leave double spaces behind
+        out, pos, seam = "", 0, False
+        for s in spans:
+            out = _join(out, prompt[pos:s["start"]], seam) + s["replacement"]
+            pos, seam = s["end"], True
+        text = _join(out, prompt[pos:], seam).strip()
     for s in chosen:
         if s["kind"] == "add" and s["position"] == "start":
             text = s["replacement"] + "\n" + text

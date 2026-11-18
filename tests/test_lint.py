@@ -52,8 +52,8 @@ def test_contradicting_length_demands_are_both_marked():
 
 
 def test_shouting_is_lowercased_but_acronyms_survive():
-    r = lint.analyze("explain the API and return JSON. MAKE SURE you are CAREFUL about this")
-    assert {s["original"]: s["replacement"] for s in by_rule(r, "R12")} == {"MAKE": "Make", "SURE": "Sure", "CAREFUL": "Careful"}
+    r = lint.analyze("explain tides and return JSON. MAKE SURE you are careful about this")
+    assert {s["original"]: s["replacement"] for s in by_rule(r, "R12")} == {"MAKE": "Make", "SURE": "Sure"}
 
 
 def test_a_repeated_sentence_is_cut():
@@ -89,9 +89,9 @@ def test_multi_task_sentence_is_flagged():
     assert by_rule(lint.analyze("make a chart of sales and then tell me why it dropped"), "R06")
 
 
-def test_overlapping_rules_mark_the_same_words_only_once():
+def test_edits_never_overlap_each_other():
     r = lint.analyze("my wifi is down please fix it fast")
-    spans = [(s["start"], s["end"]) for s in r["suggestions"] if s["start"] is not None]
+    spans = [(s["start"], s["end"]) for s in r["suggestions"] if s["start"] is not None and s["replacement"] is not None]
     assert all(not (a[0] < b[1] and b[0] < a[1]) for i, a in enumerate(spans) for b in spans[i + 1:])
 
 
@@ -136,3 +136,62 @@ def test_numbered_and_bulleted_items_are_one_sentence_each():
 def test_the_words_in_order_do_not_make_a_prompt_customer_support():
     assert lint.classify("Do the following in order: write a recipe")[1] is None
     assert lint.classify("my airtel wifi isnt working")[1] == "support"
+
+
+# ---- review fixes: pasted data is never an instruction ----
+
+CODE = "Please fix this code:\n```python\ndef f(x):\n    if x:\n        return 1\n    return 0\n```"
+
+
+def test_rules_leave_fenced_and_quoted_data_alone():
+    r = lint.analyze("Summarize the text below.\n\n\"\"\"\nHello team, please send the report ASAP. I think maybe it is good.\n\"\"\"")
+    assert not [s for s in r["suggestions"] if s["start"] is not None]
+    q = lint.analyze('Translate "I think maybe it is good" into Hindi.')
+    assert not [s for s in q["suggestions"] if s["original"] in ("I think", "maybe", "good")]
+
+
+def test_accept_all_keeps_code_indentation_and_fences():
+    r = lint.analyze(CODE)
+    out = core.apply(CODE, r["suggestions"])
+    assert "def f(x):\n    if x:\n        return 1\n    return 0" in out and out.count("```") == 2
+
+
+def test_repeated_fences_and_data_rows_are_not_repeats():
+    assert not by_rule(lint.analyze("Compare these.\n\n```\nx = 1\n```\n\n```\ny = 2\n```"), "R13")
+    assert not by_rule(lint.analyze("Classify the sentiment.\nReview: Great.\nReview: Great.\nReview: Terrible."), "R13")
+
+
+@pytest.mark.parametrize("prompt", [
+    "Summarize the following article in 3 bullet points:\n\nThe article text goes here and it is long enough.",
+    "Explain the error in this code: print('a' + 1)",
+    "Translate this text into French: Good morning, how are you?",
+    "Write a Python function that sorts a list. Return only the code.",
+])
+def test_missing_material_is_not_flagged_when_the_material_is_there_or_is_the_output(prompt):
+    assert not by_rule(lint.analyze(prompt), "R07")
+
+
+def test_format_and_role_do_not_contradict_the_prompt():
+    assert not by_rule(lint.analyze("summarize this book in 3 sentences"), "R09")
+    assert not by_rule(lint.analyze("Write a cover letter for my resume in under 200 words"), "R09")
+    r = lint.analyze("Write a blog post about my order being late and ask for a refund")
+    assert not [s for s in r["suggestions"] if "customer-support" in (s["replacement"] or "")]
+
+
+def test_shouting_needs_a_run_of_caps_and_ignores_brackets_and_code_tasks():
+    assert not by_rule(lint.analyze("Use the STAR method to answer for [NAME]"), "R12")
+    assert not by_rule(lint.analyze("SELECT NAME FROM USERS WHERE AGE > 30 in python"), "R12")
+    assert {s["original"] for s in by_rule(lint.analyze("MAKE SURE you explain tides"), "R12")} == {"MAKE", "SURE"}
+
+
+def test_whole_sentence_advice_survives_and_a_pasted_paragraph_is_fenced_first():
+    assert by_rule(lint.analyze("Please write a poem about rain and then explain the imagery."), "R06")
+    para = "this is some good text " * 20
+    r = lint.analyze("Summarize the text below.\n\n" + para)
+    assert by_rule(r, "R15") and not by_rule(r, "R04")
+
+
+def test_two_findings_on_repeated_words_get_different_ids():
+    r = lint.analyze("maybe explain tides, maybe not, explain the moon too please explain it")
+    ids = [s["id"] for s in by_rule(r, "R01")]
+    assert len(ids) == 2 and len(set(ids)) == 2
