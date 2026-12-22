@@ -2,7 +2,7 @@
 
 A prompt linter and editor: it marks weak spots in a prompt, explains its score, and can rebuild the prompt into clear sections.
 
-VIDEO_URL_HERE
+https://github.com/user-attachments/assets/9b74a084-2b91-405b-8c45-2742af5d70f6
 
 ![The editor with marks in the text, a hover card, and the list behind the score](docs/screenshot-editor.png)
 
