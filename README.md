@@ -6,7 +6,7 @@ https://github.com/user-attachments/assets/10a4d15e-d2db-46b4-be11-3af2af97b4b7
 
 ![The editor with marks in the text, a hover card, and the list behind the score](docs/screenshot-editor.png)
 
-This is a team course project for DS3202 Prompt Engineering.
+This is a solo course project by Devansh Kadu for DS3202 Prompt Engineering.
 
 ## What it does
 
@@ -101,6 +101,6 @@ The evaluation script writes to `results/`.
 
 ## Credits and data sources
 
-- `data/prompts.csv` holds the team's 36 prompts. The Good and Bad labels are the team's own.
+- `data/prompts.csv` holds 36 prompts with Good and Bad labels.
   `data/dev_prompts.csv` is a separate set of 8 used while tuning an earlier version.
 - The local model is [Qwen2.5 1.5B](https://ollama.com/library/qwen2.5), run through Ollama. It is not included here.
